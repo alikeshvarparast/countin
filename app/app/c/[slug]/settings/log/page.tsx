@@ -117,7 +117,7 @@ function PageLink({
       aria-current={current ? "page" : undefined}
       className={cn(
         "inline-flex min-h-8 min-w-8 items-center justify-center rounded-full px-2.5 text-sm",
-        current ? "bg-primary font-medium text-ink" : "text-ink/70 hover:bg-muted",
+        current ? "bg-primary font-medium text-on-primary" : "text-ink/70 hover:bg-muted",
       )}
     >
       {children}

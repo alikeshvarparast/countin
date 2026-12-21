@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { MoreHorizontal, X } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
 import { voteClubPoll } from "@/lib/actions/club";
 import { votePoll } from "@/lib/actions/weekly";
 import {
@@ -17,6 +17,7 @@ import {
   updatePollOption,
 } from "@/lib/actions/polls";
 import { ActionMenu } from "@/components/action-menu";
+import { Modal } from "@/components/modal";
 import { SubmitButton } from "@/components/submit-button";
 import { VoteNeedsFrame, VoteOptionButton } from "@/components/vote-choice";
 import { cn, formatWhen } from "@/lib/utils";
@@ -88,6 +89,7 @@ export function PollCard({
   const [menu, setMenu] = useState(false);
   const [panel, setPanel] = useState<"details" | "suggest" | "admin" | "delete" | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
+  const [voteError, setVoteError] = useState<string | null>(null);
   const totalVotes = options.reduce((s, o) => s + o.votes, 0);
   const total = totalVotes || 1;
   const needsReply = canVote && !myOption;
@@ -231,10 +233,18 @@ export function PollCard({
         <form
           className="mt-3"
           action={async (formData) => {
-            if (kind === "club") await voteClubPoll(formData);
-            else await votePoll(formData);
-            setChanging(false);
-            router.refresh();
+            setVoteError(null);
+            try {
+              const result = kind === "club" ? await voteClubPoll(formData) : await votePoll(formData);
+              if (result?.error) {
+                setVoteError(result.error);
+                return;
+              }
+              setChanging(false);
+              router.refresh();
+            } catch (err) {
+              setVoteError(err instanceof Error ? err.message : "Could not save your vote. Try again.");
+            }
           }}
         >
           <input type="hidden" name="optionId" value={selected} />
@@ -242,35 +252,22 @@ export function PollCard({
           <SubmitButton className="w-full" disabled={!selected}>
             Vote
           </SubmitButton>
+          {voteError ? (
+            <p className="mt-2 text-xs text-danger" role="alert">
+              {voteError}
+            </p>
+          ) : null}
         </form>
       )}
 
       {panel === "details" && canSeeDetails && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center p-4 sm:items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={`poll-details-${pollId}`}
+        <Modal
+          title={question}
+          eyebrow="Poll details"
+          titleId={`poll-details-${pollId}`}
+          onClose={() => setPanel(null)}
         >
-          <button type="button" className="absolute inset-0 bg-ink/40" aria-label="Close details" onClick={() => setPanel(null)} />
-          <div className="relative z-10 max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-3xl border border-line bg-card p-5 shadow-[0_24px_64px_rgba(63,58,52,0.2)]">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs uppercase tracking-[0.18em] text-secondary">Poll details</p>
-                <h4 id={`poll-details-${pollId}`} className="mt-1 font-display text-lg">
-                  {question}
-                </h4>
-              </div>
-              <button
-                type="button"
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-ink/60 hover:bg-muted hover:text-ink"
-                aria-label="Close"
-                onClick={() => setPanel(null)}
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-4 space-y-4 text-sm">
+            <div className="space-y-4 text-sm">
               {options.map((opt) => {
                 const names = voters.filter((v) => v.optionId === opt.id);
                 return (
@@ -327,17 +324,25 @@ export function PollCard({
                 </ul>
               )}
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {panel === "suggest" && !staff && (
         <form
           className="mt-4 space-y-2 rounded-xl border border-line bg-muted p-3"
           action={async (formData) => {
-            await suggestPollOption(formData);
-            setPanel(null);
-            router.refresh();
+            setVoteError(null);
+            try {
+              const result = await suggestPollOption(formData);
+              if (result?.error) {
+                setVoteError(result.error);
+                return;
+              }
+              setPanel(null);
+              router.refresh();
+            } catch (err) {
+              setVoteError(err instanceof Error ? err.message : "Could not send that suggestion. Try again.");
+            }
           }}
         >
           <input type="hidden" name="kind" value={kind} />
@@ -349,8 +354,19 @@ export function PollCard({
             className="h-11 w-full rounded-xl border border-line bg-card px-3 text-sm"
           />
           <SubmitButton>Send suggestion</SubmitButton>
+          {voteError ? (
+            <p className="text-xs text-danger" role="alert">
+              {voteError}
+            </p>
+          ) : null}
         </form>
       )}
+
+      {voteError && !(canVote && (changing || !myOption)) && panel !== "suggest" ? (
+        <p className="mt-2 text-xs text-danger" role="alert">
+          {voteError}
+        </p>
+      ) : null}
 
       {suggestions.filter((s) => s.status === "pending").length > 0 && staff && (
         <ul className="mt-3 space-y-2 text-sm">
@@ -363,8 +379,17 @@ export function PollCard({
                 </span>
                 <form
                   action={async (formData) => {
-                    await acceptPollSuggestion(formData);
-                    router.refresh();
+                    setVoteError(null);
+                    try {
+                      const result = await acceptPollSuggestion(formData);
+                      if (result?.error) {
+                        setVoteError(result.error);
+                        return;
+                      }
+                      router.refresh();
+                    } catch (err) {
+                      setVoteError(err instanceof Error ? err.message : "Could not add that option. Try again.");
+                    }
                   }}
                 >
                   <input type="hidden" name="suggestionId" value={s.id} />

@@ -139,18 +139,22 @@ export function PresenceVote({
             className="mt-3"
             action={async (formData) => {
               setError(null);
-              const result = await setRsvp(formData);
-              if (result?.error) {
-                setError(result.error);
-                if ("pendingCancel" in result && result.pendingCancel) {
-                  router.refresh();
+              try {
+                const result = await setRsvp(formData);
+                if (result?.error) {
+                  setError(result.error);
+                  if ("pendingCancel" in result && result.pendingCancel) {
+                    router.refresh();
+                  }
+                  return;
                 }
-                return;
+                setChanging(false);
+                onDone?.();
+                if (returnTo) router.push(returnTo);
+                router.refresh();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : "Could not update presence. Try again.");
               }
-              setChanging(false);
-              onDone?.();
-              if (returnTo) router.push(returnTo);
-              router.refresh();
             }}
           >
             <input type="hidden" name="eventId" value={eventId} />

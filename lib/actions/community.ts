@@ -581,6 +581,12 @@ export async function useTelegramProfilePhoto() {
   return { ok: true as const, imageUrl: result.imageUrl };
 }
 
+export async function telegramLinkStatus() {
+  const user = await requireUser();
+  const row = db.select({ telegramChatId: users.telegramChatId }).from(users).where(eq(users.id, user.id)).get();
+  return { linked: Boolean(row?.telegramChatId) };
+}
+
 export async function regenerateTelegramLink() {
   const user = await requireUser();
   const token = createId();

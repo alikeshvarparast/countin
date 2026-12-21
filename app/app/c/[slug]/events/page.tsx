@@ -104,7 +104,7 @@ export default async function EventsListPage({
           {admin && (
             <Link
               href={`/app/c/${slug}/events/new`}
-              className="flex min-h-11 items-center justify-center rounded-full bg-primary px-4 py-2 text-sm text-ink"
+              className="flex min-h-11 items-center justify-center rounded-full bg-primary px-4 py-2 text-sm text-on-primary"
             >
               New event
             </Link>

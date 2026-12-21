@@ -35,7 +35,7 @@ export function OpsNav({ name, openTickets }: { name: string; openTickets: numbe
               <Icon className="h-4 w-4" />
               {tab.label}
               {badge > 0 && (
-                <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-ink">
+                <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[10px] font-bold text-on-primary">
                   {badge > 99 ? "99+" : badge}
                 </span>
               )}

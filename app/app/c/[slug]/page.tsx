@@ -336,7 +336,7 @@ export default async function CommunityOverviewPage({
     <>
       <Link
         href={`/app/c/${slug}/events/new`}
-        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary px-3 text-sm font-medium text-ink shadow-[0_6px_16px_rgba(47,107,79,0.25)] hover:bg-primary-2"
+        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary px-3 text-sm font-medium text-on-primary shadow-[0_6px_16px_rgba(47,107,79,0.25)] hover:bg-primary-2"
       >
         <CalendarPlus className="h-4 w-4" />
         Create event

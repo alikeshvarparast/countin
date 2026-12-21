@@ -9,9 +9,9 @@
 @theme {
   --font-display: var(--font-fraunces), "B Nazanin", var(--font-b-nazanin), serif;
   --font-sans: var(--font-outfit), "B Nazanin", var(--font-b-nazanin), sans-serif;
-  --color-primary: #3c8663;
-  --color-primary-2: #2f6b4f;
-  --color-primary-bright: #4fa37a;
+  --color-primary: #2f6b4f;
+  --color-primary-2: #24543e;
+  --color-primary-bright: #2f6b4f;
   --color-secondary: #5b5348;
   --color-ink: #3f3a34;
   --color-muted: #f4efe8;
@@ -21,8 +21,8 @@
   --color-pitch: #f4efe8;
   --color-pitch-2: #fffcf8;
   --color-pitch-3: #e7e0d6;
-  --color-lime: #3c8663;
-  --color-lime-2: #2f6b4f;
+  --color-lime: #2f6b4f;
+  --color-lime-2: #24543e;
   --color-cream: #3f3a34;
   --color-clay: #5b5348;
   --color-danger: #c62828;

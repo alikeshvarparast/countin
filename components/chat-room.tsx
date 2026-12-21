@@ -103,6 +103,8 @@ export function ChatRoom({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const longPressTimer = useRef<number | null>(null);
 
   function clearLongPress() {
@@ -511,11 +513,18 @@ export function ChatRoom({
                       <form
                         className="min-w-[14rem] space-y-2"
                         action={async (formData) => {
-                          const result = await editChatMessage(formData);
-                          if (!result?.error) {
+                          setEditError(null);
+                          try {
+                            const result = await editChatMessage(formData);
+                            if (result?.error) {
+                              setEditError(result.error);
+                              return;
+                            }
                             setEditingId(null);
                             setEditBody("");
                             router.refresh();
+                          } catch (err) {
+                            setEditError(err instanceof Error ? err.message : "Could not save that edit. Try again.");
                           }
                         }}
                       >
@@ -540,11 +549,17 @@ export function ChatRoom({
                             onClick={() => {
                               setEditingId(null);
                               setEditBody("");
+                              setEditError(null);
                             }}
                           >
                             Cancel
                           </button>
                         </div>
+                        {editError ? (
+                          <p className="text-xs text-danger" role="alert">
+                            {editError}
+                          </p>
+                        ) : null}
                       </form>
                     ) : (
                       <>
@@ -720,8 +735,13 @@ export function ChatRoom({
         ref={formRef}
         className="chat-composer chat-wa-composer relative shrink-0 px-2 pb-2 pt-2 transition-[padding] duration-200 sm:px-3"
         action={async (formData) => {
-          const result = await sendChatMessage(formData);
-          if (!result?.error) {
+          setSendError(null);
+          try {
+            const result = await sendChatMessage(formData);
+            if (result?.error) {
+              setSendError(result.error);
+              return;
+            }
             formRef.current?.reset();
             setBody("");
             setReplyTo(null);
@@ -729,8 +749,10 @@ export function ChatRoom({
             followLatest.current = true;
             pinToLatest();
             setAtBottom(true);
-            inputRef.current?.blur();
+            inputRef.current?.focus();
             router.refresh();
+          } catch (err) {
+            setSendError(err instanceof Error ? err.message : "Could not send that message. Try again.");
           }
         }}
       >
@@ -794,6 +816,7 @@ export function ChatRoom({
                   event.target.style.height = `${Math.min(event.target.scrollHeight, 128)}px`;
                 }}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.key === "Process") return;
                   if (event.key === "Enter" && !event.shiftKey) {
                     event.preventDefault();
                     formRef.current?.requestSubmit();
@@ -803,13 +826,18 @@ export function ChatRoom({
             </div>
           </div>
           <SubmitButton
-            className="h-12 w-12 shrink-0 rounded-full bg-[#25d366] px-0 text-white shadow-sm hover:bg-[#20bd5a]"
+            className="h-12 w-12 shrink-0 rounded-full bg-primary px-0 text-on-primary shadow-sm hover:bg-primary-2"
             disabled={!body.trim()}
           >
             <Send className="h-5 w-5" />
             <span className="sr-only">Send</span>
           </SubmitButton>
         </div>
+        {sendError ? (
+          <p className="mt-2 px-2 text-xs text-danger" role="alert">
+            {sendError}
+          </p>
+        ) : null}
       </form>
     </div>
   );

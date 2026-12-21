@@ -28,7 +28,7 @@ export function InviteShare({
           <p className="break-all rounded-xl border border-line bg-muted px-3 py-2 font-mono text-xs text-ink">{url}</p>
           <button
             type="button"
-            className="inline-flex min-h-11 items-center rounded-full bg-primary px-4 text-sm text-ink"
+            className="inline-flex min-h-11 items-center rounded-full bg-primary px-4 text-sm text-on-primary"
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(url);

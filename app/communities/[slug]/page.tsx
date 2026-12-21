@@ -60,7 +60,7 @@ export default async function CommunityPublicPage({
             <>
               {!session && (
                 <p>
-                  <Link href="/login" className="text-primary">
+                  <Link href={`/login?next=${encodeURIComponent(`/communities/${slug}`)}`} className="text-primary">
                     Log in
                   </Link>{" "}
                   to request a spot.

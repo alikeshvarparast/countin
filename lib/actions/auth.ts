@@ -116,6 +116,7 @@ export async function requestPasswordReset(formData: FormData) {
     return { error: "Too many reset requests. Try again later." };
   }
 
+  const next = nextAfterAuth(formData.get("next"));
   const user = db.select().from(users).where(eq(users.email, email)).get();
   if (user?.telegramChatId) {
     const token = randomBytes(32).toString("hex");
@@ -127,12 +128,14 @@ export async function requestPasswordReset(formData: FormData) {
       .where(eq(users.id, user.id))
       .run();
 
+    const resetHref =
+      next !== "/app" ? `/reset-password/${token}?next=${encodeURIComponent(next)}` : `/reset-password/${token}`;
     await notify({
       userId: user.id,
       type: "password_reset",
       title: "Password reset",
-      body: `Someone started a ${APP_NAME} password reset for this account. If that was not you, you can ignore it.`,
-      href: `/reset-password/${token}`,
+      body: `Someone started a ${APP_NAME} password reset for this account. If that was not you, you can ignore it. Open the verified ${APP_NAME} Telegram bot message to continue.`,
+      href: resetHref,
     });
   }
 
@@ -163,11 +166,12 @@ export async function resetPassword(formData: FormData) {
     .where(eq(users.id, user.id))
     .run();
 
+  const next = nextAfterAuth(formData.get("next"));
   try {
     await signIn("credentials", {
       email: user.email,
       password,
-      redirectTo: "/app",
+      redirectTo: next,
     });
   } catch (error) {
     if (error instanceof AuthError) {

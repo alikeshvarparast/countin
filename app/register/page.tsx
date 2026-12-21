@@ -19,7 +19,8 @@ export default async function RegisterPage({
       <main className="mx-auto max-w-md px-4 py-10 sm:py-16">
         <h1 className="font-display text-3xl text-cream sm:text-4xl">Join {APP_NAME}</h1>
         <p className="mt-2 text-cream/60">
-          Telegram is required so the app bot can DM you polls, invites, and costs. After you register, open the bot and tap Start.
+          Telegram username identifies your account. After you register, open the verified CountIn bot and tap Start so
+          polls, invites, and costs can be delivered. In-app alerts stay available if the bot is not linked yet.
         </p>
         <Card className="mt-8">
           <RegisterForm next={next} />

@@ -28,7 +28,7 @@ export default async function SeasonsPage({ params }: { params: Promise<{ slug: 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <h2 className="font-display text-2xl">Long-term seasons</h2>
         {admin && (
-          <Link href={`/app/c/${slug}/seasons/new`} className="flex min-h-11 items-center justify-center rounded-full bg-primary px-4 py-2 text-sm text-ink">
+          <Link href={`/app/c/${slug}/seasons/new`} className="flex min-h-11 items-center justify-center rounded-full bg-primary px-4 py-2 text-sm text-on-primary">
             New season
           </Link>
         )}

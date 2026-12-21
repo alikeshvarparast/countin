@@ -123,7 +123,7 @@ function NavIcon({
 function UnreadBadge({ count }: { count?: number }) {
   if (!count || count < 1) return null;
   return (
-    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold leading-none text-ink">
+    <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold leading-none text-on-primary">
       {count > 99 ? "99+" : count}
     </span>
   );

@@ -125,7 +125,7 @@ export default async function HomePage({
           <div className="mt-5 flex justify-end">
             <Link
               href="/app/communities/new"
-              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-4 text-sm font-medium text-ink"
+              className="inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-4 text-sm font-medium text-on-primary"
             >
               <Plus className="h-4 w-4" />
               New community

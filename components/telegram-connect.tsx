@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { regenerateTelegramLink, useTelegramProfilePhoto } from "@/lib/actions/community";
+import { regenerateTelegramLink, telegramLinkStatus, useTelegramProfilePhoto } from "@/lib/actions/community";
 import { Button } from "@/components/ui";
 import { APP_NAME } from "@/lib/brand";
 
@@ -19,6 +19,38 @@ export function TelegramConnect({
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [waitingForStart, setWaitingForStart] = useState(false);
+  const [isLinked, setIsLinked] = useState(linked);
+
+  useEffect(() => {
+    setIsLinked(linked);
+    if (linked) setWaitingForStart(false);
+  }, [linked]);
+
+  useEffect(() => {
+    async function recheck() {
+      try {
+        const result = await telegramLinkStatus();
+        setIsLinked(result.linked);
+        if (result.linked) {
+          setWaitingForStart(false);
+          setStatus("Telegram bot delivery is verified.");
+          router.refresh();
+        }
+      } catch {
+        /* keep the last known pairing state */
+      }
+    }
+    function onVisible() {
+      if (document.visibilityState === "visible") void recheck();
+    }
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [router]);
 
   async function makeNewLink() {
     setBusy(true);
@@ -33,6 +65,7 @@ export function TelegramConnect({
       }
       setStatus("New start link ready.");
       if (result && "href" in result && result.href) {
+        setWaitingForStart(true);
         window.location.href = result.href;
       }
     } catch {
@@ -63,17 +96,24 @@ export function TelegramConnect({
 
   return (
     <div className="mt-2 space-y-3 text-sm text-ink/70">
-      {linked ? (
+      <p>
+        Your Telegram username identifies the account. Alert delivery starts only after you open the verified {APP_NAME}{" "}
+        bot and tap Start. In-app alerts stay available either way.
+      </p>
+      {isLinked ? (
         <p>
           Linked. DMs will arrive from the {APP_NAME} bot. You can also use your Telegram photo as your app avatar.
         </p>
+      ) : waitingForStart ? (
+        <p role="status">Waiting for Start. Return here after you tap Start in Telegram so we can verify delivery.</p>
       ) : (
         <p>Messages are not linked yet. Open the bot and tap Start so Telegram can deliver alerts.</p>
       )}
       {href ? (
         <a
           href={href}
-          className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-4 text-sm font-medium text-ink"
+          className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary px-4 text-sm font-medium text-on-primary"
+          onClick={() => setWaitingForStart(true)}
         >
           Open @{bot || "bot"} and tap Start
         </a>
@@ -86,7 +126,7 @@ export function TelegramConnect({
       {status && <p className="text-primary">{status}</p>}
       {error && <p className="text-danger">{error}</p>}
       <div className="flex flex-wrap gap-2">
-        {linked && (
+        {isLinked && (
           <Button type="button" variant="ghost" disabled={busy} onClick={() => void pullPhoto()}>
             {busy ? "Updating…" : "Use Telegram photo"}
           </Button>

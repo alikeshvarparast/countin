@@ -19,10 +19,10 @@ export function Button({
         size === "md" && "min-h-11 px-4 py-2 text-sm",
         size === "sm" && "min-h-8 px-3 py-1 text-sm",
         variant === "primary" &&
-          "bg-primary text-ink shadow-[0_6px_16px_rgba(47,107,79,0.22)] hover:bg-primary-2",
-        variant === "cream" && "bg-secondary text-ink hover:opacity-90",
+          "bg-primary text-on-primary shadow-[0_6px_16px_rgba(47,107,79,0.22)] hover:bg-primary-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+        variant === "cream" && "bg-pitch-3 text-ink hover:bg-muted",
         variant === "ghost" && "border border-line text-ink hover:border-primary/35 hover:bg-pitch-3",
-        variant === "danger" && "bg-secondary text-ink hover:opacity-90",
+        variant === "danger" && "bg-danger text-on-primary hover:opacity-90",
         className,
       )}
       {...props}
@@ -103,7 +103,7 @@ export function Badge({
         tone === "line" && "border border-line text-ink/80",
         tone === "lime" && "bg-primary/20 text-ink",
         tone === "going" &&
-          "bg-primary px-3 py-1 text-[13px] font-bold tracking-wide text-on-primary shadow-[0_4px_12px_rgba(47,107,79,0.28)]",
+          "bg-primary px-3 py-1 text-[13px] font-bold tracking-wide text-on-primary shadow-[0_4px_12px_rgba(36,84,62,0.28)]",
         tone === "clay" && "bg-secondary/20 text-ink",
         tone === "cream" && "bg-secondary/15 text-ink",
         tone === "warn" && "bg-[color:var(--color-warn-wash)] text-warn ring-1 ring-warn/35",

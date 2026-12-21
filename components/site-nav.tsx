@@ -68,7 +68,7 @@ export function SiteNav({
             <Link href={inbox} className="relative text-ink/70 hover:text-ink" aria-label="Notifications">
               <Bell className="h-5 w-5" />
               {unread > 0 && (
-                <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-ink">
+                <span className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-on-primary">
                   {unread}
                 </span>
               )}
@@ -87,7 +87,7 @@ export function SiteNav({
             <Link href="/login" className="text-ink/70 hover:text-ink">
               Log in
             </Link>
-            <Link href="/register" className="rounded-full bg-primary px-3 py-2 font-medium text-ink">
+            <Link href="/register" className="rounded-full bg-primary px-3 py-2 font-medium text-on-primary">
               Register
             </Link>
           </>
@@ -104,7 +104,7 @@ export function SiteNav({
             >
               <Bell className="h-5 w-5" />
               {unread > 0 && (
-                <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-ink">
+                <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-on-primary">
                   {unread}
                 </span>
               )}
@@ -178,7 +178,7 @@ export function SiteNav({
                 </MobileLink>
                 <Link
                   href="/register"
-                  className="mt-2 flex min-h-11 items-center justify-center rounded-full bg-primary px-4 font-medium text-ink"
+                  className="mt-2 flex min-h-11 items-center justify-center rounded-full bg-primary px-4 font-medium text-on-primary"
                 >
                   Register
                 </Link>

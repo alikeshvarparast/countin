@@ -32,7 +32,10 @@ export function RegisterForm({ next = "/app" }: { next?: string }) {
       <Field label="Password">
         <Input name="password" type="password" required minLength={8} />
       </Field>
-      <Field label="Telegram username or ID">
+      <Field
+        label="Telegram username or ID"
+        hint="This identifies you. After registering, open the verified CountIn bot and tap Start so alerts can be delivered. In-app alerts still work."
+      >
         <Input name="telegram" required placeholder="@yourhandle or numeric id" />
       </Field>
       <AuthError message={state?.error} />
@@ -75,7 +78,7 @@ export function LoginForm({
   );
 }
 
-export function ForgotPasswordForm() {
+export function ForgotPasswordForm({ next = "/app" }: { next?: string }) {
   const [state, action] = useActionState(
     async (_prev: { error?: string; ok?: boolean; message?: string } | undefined, formData: FormData) =>
       requestPasswordReset(formData),
@@ -84,12 +87,14 @@ export function ForgotPasswordForm() {
   if (state?.ok && state.message) {
     return (
       <p className="rounded-xl bg-primary/10 px-3 py-2 text-sm font-medium text-ink" role="status">
-        {state.message}
+        {state.message} Check the verified CountIn Telegram bot chat — entering a username alone does not deliver the
+        reset link.
       </p>
     );
   }
   return (
     <form action={action} className="space-y-4">
+      <input type="hidden" name="next" value={next} />
       <Field label="Email">
         <Input name="email" type="email" required />
       </Field>
@@ -99,7 +104,7 @@ export function ForgotPasswordForm() {
   );
 }
 
-export function ResetPasswordForm({ token }: { token: string }) {
+export function ResetPasswordForm({ token, next = "/app" }: { token: string; next?: string }) {
   const [state, action] = useActionState(
     async (_prev: { error?: string } | undefined, formData: FormData) => resetPassword(formData),
     undefined,
@@ -107,6 +112,7 @@ export function ResetPasswordForm({ token }: { token: string }) {
   return (
     <form action={action} className="space-y-4">
       <input type="hidden" name="token" value={token} />
+      <input type="hidden" name="next" value={next} />
       <Field label="New password">
         <Input name="password" type="password" required minLength={8} />
       </Field>

@@ -9,7 +9,7 @@ export function AddMemberButton({ slug }: { slug: string }) {
     return (
       <button
         type="button"
-        className="inline-flex h-10 items-center rounded-full bg-primary px-4 text-sm text-ink"
+        className="inline-flex h-10 items-center rounded-full bg-primary px-4 text-sm text-on-primary"
         onClick={() => setOpen(true)}
       >
         Add member
