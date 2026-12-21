@@ -8,30 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LISTEN = ("127.0.0.1", 8097)
 APP = ("127.0.0.1", 8095)
 HOOK = ("127.0.0.1", 8096)
-COFORMIA = ("127.0.0.1", 8102)
-COFORMIA_HOSTS = frozenset({
-    "coformia.com",
-    "www.coformia.com",
-    "keshvarco.com",
-    "www.keshvarco.com",
-})
 HOOK_PREFIXES = ("/hooks/", "/webhook")
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:
         print(f"[countin-proxy] {fmt % args}", flush=True)
-
-    def _host(self) -> str:
-        return (self.headers.get("Host") or "").split(":")[0].lower()
-
-    def _hook_path(self) -> str:
-        path = self.path
-        bare, qs = (path.split("?", 1) + [""])[:2]
-        suffix = f"?{qs}" if qs else ""
-        if self._host() in COFORMIA_HOSTS and bare in ("/hooks/github", "/webhook"):
-            return f"/hooks/github/coformia{suffix}"
-        return path
 
     def _is_hook_path(self) -> bool:
         bare = self.path.split("?", 1)[0]
@@ -42,11 +24,6 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _target(self):
-        host = self._host()
-        if host in COFORMIA_HOSTS:
-            if self._is_hook_path():
-                return HOOK
-            return COFORMIA
         if self._is_hook_path():
             return HOOK
         return APP
@@ -64,8 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         if "x-forwarded-proto" not in {k.lower() for k in headers}:
             headers["X-Forwarded-Proto"] = "https"
         try:
-            upstream_path = self._hook_path() if self._target() == HOOK else self.path
-            conn.request(self.command, upstream_path, body=body, headers=headers)
+            conn.request(self.command, self.path, body=body, headers=headers)
             resp = conn.getresponse()
             data = resp.read()
             self.send_response(resp.status, resp.reason)
