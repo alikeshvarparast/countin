@@ -264,29 +264,36 @@ export async function voteClubPoll(formData: FormData) {
   requireActiveMember(poll.communityId, user.id);
   const community = db.select().from(communities).where(eq(communities.id, poll.communityId)).get();
 
-  const { votes: existing } = currentClubVotes(poll.id);
-  const mine = existing.filter((v) => v.userId === user.id);
-  const previousOptionId = mine[0]?.optionId ?? null;
-  for (const vote of mine) {
-    db.delete(clubPollVotes).where(eq(clubPollVotes.id, vote.id)).run();
-  }
+  db.transaction((tx) => {
+    const executor = tx;
+    const { votes: existing } = currentClubVotes(poll.id, executor);
+    const mine = existing.filter((v) => v.userId === user.id);
+    const previousOptionId = mine[0]?.optionId ?? null;
+    for (const vote of mine) {
+      executor.delete(clubPollVotes).where(eq(clubPollVotes.id, vote.id)).run();
+    }
 
-  db.insert(clubPollVotes)
-    .values({
-      id: createId(),
-      optionId,
-      userId: user.id,
-      createdAt: now(),
-    })
-    .run();
-  logVote({
-    kind: "club",
-    pollId: poll.id,
-    userId: user.id,
-    actorId: user.id,
-    optionId,
-    previousOptionId,
-    action: previousOptionId ? "change" : "cast",
+    executor
+      .insert(clubPollVotes)
+      .values({
+        id: createId(),
+        optionId,
+        userId: user.id,
+        createdAt: now(),
+      })
+      .run();
+    logVote(
+      {
+        kind: "club",
+        pollId: poll.id,
+        userId: user.id,
+        actorId: user.id,
+        optionId,
+        previousOptionId,
+        action: previousOptionId ? "change" : "cast",
+      },
+      executor,
+    );
   });
 
   if (community) revalidatePath(`/app/c/${community.slug}`);

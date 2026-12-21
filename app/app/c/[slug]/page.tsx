@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { CalendarPlus, Vote } from "lucide-react";
 import { auth } from "@/auth";
 import { getCommunityBySlug, isAdmin, isStaff, isSuspended, listApprovedMembers } from "@/lib/access";
@@ -9,6 +9,7 @@ import { ContractHomeCard } from "@/components/contract-home-card";
 import { ItemGrid } from "@/components/page-frame";
 import { PollCard } from "@/components/poll-card";
 import { db } from "@/lib/db";
+import { inIds } from "@/lib/db/scope";
 import {
   clubPollOptions,
   clubPollVotes,
@@ -37,7 +38,6 @@ import {
   waitingMeta,
 } from "@/lib/home-events";
 import { listVoteHistory } from "@/lib/votes";
-import { goingHeadcount } from "@/lib/ledger";
 import { eventLedgerAllSettled } from "@/lib/ledger-status";
 import { notFound } from "next/navigation";
 
@@ -57,8 +57,6 @@ export default async function CommunityOverviewPage({
   const staff = userId ? isStaff(community.id, userId) : false;
   const suspended = userId ? isSuspended(community.id, userId) : false;
   const now = Date.now();
-  const people = db.select({ id: users.id, name: users.name }).from(users).all();
-  const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? "Member";
   const approvedMembers = listApprovedMembers(community.id);
   const memberCount = approvedMembers.length;
 
@@ -68,27 +66,51 @@ export default async function CommunityOverviewPage({
     .where(eq(weeklyEvents.communityId, community.id))
     .orderBy(desc(weeklyEvents.createdAt))
     .all();
+  const visibleEventIds = events.map((e) => e.id);
+
+  const rsvpRows =
+    visibleEventIds.length === 0
+      ? []
+      : db.select().from(rsvps).where(inIds(rsvps.eventId, visibleEventIds)).all();
+  const guestRows =
+    visibleEventIds.length === 0
+      ? []
+      : db.select().from(eventGuests).where(inIds(eventGuests.weeklyEventId, visibleEventIds)).all();
+  const waitlistRows =
+    visibleEventIds.length === 0
+      ? []
+      : db.select().from(eventWaitlist).where(inIds(eventWaitlist.eventId, visibleEventIds)).all();
 
   const goingByEvent = new Map<string, number>();
   for (const e of events) {
-    goingByEvent.set(e.id, goingHeadcount(e.id));
+    const going = rsvpRows.filter((r) => r.eventId === e.id && r.status === "going").length;
+    const approvedGuests = guestRows.filter(
+      (g) => g.weeklyEventId === e.id && g.status === "approved" && rsvpRows.some((r) => r.eventId === e.id && r.userId === g.hostUserId && r.status === "going"),
+    ).length;
+    goingByEvent.set(e.id, going + approvedGuests);
   }
-  const rsvpRows = db.select().from(rsvps).all();
-  const guestRows = db.select().from(eventGuests).all();
-  const waitlistRows = db.select().from(eventWaitlist).all();
-  const slotRows = db.select().from(sessionSlots).all();
   const settledByEvent = new Map<string, boolean>();
   for (const e of events) {
     if (e.paymentRequestedAt) settledByEvent.set(e.id, eventLedgerAllSettled(e.id));
   }
 
   const seasonRows = db.select().from(seasons).where(eq(seasons.communityId, community.id)).all();
+  const seasonIds = seasonRows.map((s) => s.id);
   const sessions = db
     .select()
     .from(seasonSessions)
     .where(eq(seasonSessions.communityId, community.id))
     .orderBy(desc(seasonSessions.startsAt))
     .all();
+  const visibleSessionIds = sessions.map((s) => s.id);
+  const slotRows =
+    visibleSessionIds.length === 0
+      ? []
+      : db.select().from(sessionSlots).where(inIds(sessionSlots.sessionId, visibleSessionIds)).all();
+  const sessionGuestRows =
+    visibleSessionIds.length === 0
+      ? []
+      : db.select().from(eventGuests).where(inIds(eventGuests.sessionId, visibleSessionIds)).all();
   const seasonOf = (id: string) => seasonRows.find((s) => s.id === id);
   const seasonName = (id: string) => seasonOf(id)?.name ?? "Season";
   const sessionEnd = (s: (typeof sessions)[number]) =>
@@ -117,8 +139,14 @@ export default async function CommunityOverviewPage({
   const agreedSeasons = admin
     ? seasonRows.filter((s) => s.status === "agreed")
     : [];
-  const signupRows = db.select().from(seasonSignups).all();
-  const contractRows = db.select().from(contracts).all();
+  const signupRows =
+    seasonIds.length === 0
+      ? []
+      : db.select().from(seasonSignups).where(inIds(seasonSignups.seasonId, seasonIds)).all();
+  const contractRows =
+    seasonIds.length === 0
+      ? []
+      : db.select().from(contracts).where(inIds(contracts.seasonId, seasonIds)).all();
 
   const openVoteSeasons = votingSeasons.filter((s) => !suspended);
   const needsVoteSeasons = openVoteSeasons.filter((s) => {
@@ -162,13 +190,80 @@ export default async function CommunityOverviewPage({
   const pastPreview = pastItems.slice(0, 5);
   const pastHasMore = pastItems.length > 5;
 
+  const pollingEventIds = events.filter((e) => e.status === "polling").map((e) => e.id);
+  const eventPollRows =
+    pollingEventIds.length === 0
+      ? []
+      : db.select().from(polls).where(inIds(polls.eventId, pollingEventIds)).all();
+  const eventPollIds = eventPollRows.map((p) => p.id);
+  const eventOptionRows =
+    eventPollIds.length === 0
+      ? []
+      : db.select().from(pollOptions).where(inIds(pollOptions.pollId, eventPollIds)).all();
+  const eventOptionIds = eventOptionRows.map((o) => o.id);
+  const eventVoteRows =
+    eventOptionIds.length === 0
+      ? []
+      : db.select().from(votes).where(inIds(votes.optionId, eventOptionIds)).all();
+  const eventSuggestionRows =
+    eventPollIds.length === 0
+      ? []
+      : db
+          .select()
+          .from(pollSuggestions)
+          .where(and(eq(pollSuggestions.kind, "event"), inIds(pollSuggestions.pollId, eventPollIds)))
+          .all();
+
+  const clubPollRows = db
+    .select()
+    .from(clubPolls)
+    .where(eq(clubPolls.communityId, community.id))
+    .orderBy(desc(clubPolls.createdAt))
+    .all()
+    .filter((p) => !p.closesAt || p.closesAt > now);
+  const clubPollIds = clubPollRows.map((p) => p.id);
+  const clubOptionRows =
+    clubPollIds.length === 0
+      ? []
+      : db.select().from(clubPollOptions).where(inIds(clubPollOptions.pollId, clubPollIds)).all();
+  const clubOptionIds = clubOptionRows.map((o) => o.id);
+  const clubVoteRows =
+    clubOptionIds.length === 0
+      ? []
+      : db.select().from(clubPollVotes).where(inIds(clubPollVotes.optionId, clubOptionIds)).all();
+  const clubSuggestionRows =
+    clubPollIds.length === 0
+      ? []
+      : db
+          .select()
+          .from(pollSuggestions)
+          .where(and(eq(pollSuggestions.kind, "club"), inIds(pollSuggestions.pollId, clubPollIds)))
+          .all();
+
+  const neededUserIds = [
+    ...new Set([
+      ...approvedMembers.map((m) => m.userId),
+      ...guestRows.map((g) => g.hostUserId),
+      ...sessionGuestRows.map((g) => g.hostUserId),
+      ...eventVoteRows.map((v) => v.userId),
+      ...clubVoteRows.map((v) => v.userId),
+      ...eventSuggestionRows.map((s) => s.suggestedById),
+      ...clubSuggestionRows.map((s) => s.suggestedById),
+    ]),
+  ];
+  const people =
+    neededUserIds.length === 0
+      ? []
+      : db.select({ id: users.id, name: users.name }).from(users).where(inIds(users.id, neededUserIds)).all();
+  const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? "Member";
+
   const eventPolls = events
     .filter((e) => e.status === "polling")
     .map((event) => {
-      const poll = db.select().from(polls).where(eq(polls.eventId, event.id)).get();
+      const poll = eventPollRows.find((p) => p.eventId === event.id);
       if (!poll) return null;
-      const options = db.select().from(pollOptions).where(eq(pollOptions.pollId, poll.id)).all();
-      const allVotes = db.select().from(votes).all().filter((v) => options.some((o) => o.id === v.optionId));
+      const options = eventOptionRows.filter((o) => o.pollId === poll.id);
+      const allVotes = eventVoteRows.filter((v) => options.some((o) => o.id === v.optionId));
       return {
         id: poll.id,
         kind: "event" as const,
@@ -192,31 +287,16 @@ export default async function CommunityOverviewPage({
           .map((m) => ({ id: m.userId, name: m.name }))
           .sort((a, b) => a.name.localeCompare(b.name)),
         history: listVoteHistory("event", poll.id),
-        suggestions: db
-          .select()
-          .from(pollSuggestions)
-          .all()
-          .filter((s) => s.kind === "event" && s.pollId === poll.id)
+        suggestions: eventSuggestionRows
+          .filter((s) => s.pollId === poll.id)
           .map((s) => ({ id: s.id, label: s.label, name: nameOf(s.suggestedById), status: s.status })),
       };
     })
     .filter(Boolean);
 
-  const clubPollRows = db
-    .select()
-    .from(clubPolls)
-    .where(eq(clubPolls.communityId, community.id))
-    .orderBy(desc(clubPolls.createdAt))
-    .all()
-    .filter((p) => !p.closesAt || p.closesAt > now);
-
   const liveClubPolls = clubPollRows.map((poll) => {
-    const options = db.select().from(clubPollOptions).where(eq(clubPollOptions.pollId, poll.id)).all();
-    const allVotes = db
-      .select()
-      .from(clubPollVotes)
-      .all()
-      .filter((v) => options.some((o) => o.id === v.optionId));
+    const options = clubOptionRows.filter((o) => o.pollId === poll.id);
+    const allVotes = clubVoteRows.filter((v) => options.some((o) => o.id === v.optionId));
     return {
       id: poll.id,
       kind: "club" as const,
@@ -240,11 +320,8 @@ export default async function CommunityOverviewPage({
         .map((m) => ({ id: m.userId, name: m.name }))
         .sort((a, b) => a.name.localeCompare(b.name)),
       history: listVoteHistory("club", poll.id),
-      suggestions: db
-        .select()
-        .from(pollSuggestions)
-        .all()
-        .filter((s) => s.kind === "club" && s.pollId === poll.id)
+      suggestions: clubSuggestionRows
+        .filter((s) => s.pollId === poll.id)
         .map((s) => ({ id: s.id, label: s.label, name: nameOf(s.suggestedById), status: s.status })),
     };
   });
@@ -426,8 +503,8 @@ export default async function CommunityOverviewPage({
 
   function renderSessionCard(s: (typeof sessions)[number]) {
     const occasionalPending = slotRows.filter((r) => r.sessionId === s.id && r.status === "occasional_pending").length;
-    const guestPending = guestRows.filter((g) => g.sessionId === s.id && g.status === "pending").length;
-    const approvedGuestCount = guestRows.filter((g) => g.sessionId === s.id && g.status === "approved").length;
+    const guestPending = sessionGuestRows.filter((g) => g.sessionId === s.id && g.status === "pending").length;
+    const approvedGuestCount = sessionGuestRows.filter((g) => g.sessionId === s.id && g.status === "approved").length;
     const onSheet = slotRows.filter((r) => r.sessionId === s.id && sessionSlotIsGoing(r.status)).length;
     const requests = pendingRequestLabel(guestPending, occasionalPending);
     const mySlot = userId ? slotRows.find((r) => r.sessionId === s.id && r.userId === userId) : undefined;

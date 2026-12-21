@@ -15,6 +15,7 @@ import {
 import { audit } from "@/lib/audit";
 import { postClubChat } from "@/lib/chat";
 import { db } from "@/lib/db";
+import type { DbExecutor } from "@/lib/db/executor";
 import {
   communities,
   contracts,
@@ -31,16 +32,21 @@ import { createId, now } from "@/lib/id";
 import { notify, notifyMany } from "@/lib/notify";
 import { eachSeasonDate, zonedDateTimeToUtcMs } from "@/lib/timezone";
 import { buildSeasonPaymentSchedule, sessionsFromPaymentPeriodWeeks } from "@/lib/season-billing";
-import { syncSeasonPaymentInstallments, syncSeasonPrepayLedger } from "@/lib/season-payments";
+import {
+  syncSeasonPaymentInstallments,
+  syncSeasonPaymentInstallmentsTx,
+  syncSeasonPrepayLedger,
+  syncSeasonPrepayLedgerTx,
+} from "@/lib/season-payments";
 import { formatMoney, localInputToMs, parseDurationMinutes, formatEventWhen } from "@/lib/utils";
 
 function communityPath(slug: string, rest = "") {
   return `/app/c/${slug}${rest}`;
 }
 
-function hasContract(seasonId: string, userId: string) {
+function hasContract(seasonId: string, userId: string, executor: DbExecutor = db) {
   return Boolean(
-    db
+    executor
       .select()
       .from(contracts)
       .where(and(eq(contracts.seasonId, seasonId), eq(contracts.userId, userId)))
@@ -183,24 +189,28 @@ export async function updateSeasonRates(formData: FormData) {
       };
     }
   }
-  db.update(seasons)
-    .set({
-      regularPriceCents: regularCents,
-      occasionalPriceCents: occasionalCents,
-      occasionalPremiumPercent: Math.round(premiumPercent),
-      paymentPeriodWeeks: paymentPeriodWeeks != null ? Math.round(paymentPeriodWeeks) : null,
-      prepaidSessionCount,
-      firstPaymentExtraWeeks: Math.round(firstPaymentExtraWeeks),
-      paymentInfo: paymentInfo || null,
-      collectorUserId,
-      homeVisibleWeeks,
-    })
-    .where(eq(seasons.id, seasonId))
-    .run();
+  db.transaction((tx) => {
+    const executor = tx;
+    executor
+      .update(seasons)
+      .set({
+        regularPriceCents: regularCents,
+        occasionalPriceCents: occasionalCents,
+        occasionalPremiumPercent: Math.round(premiumPercent),
+        paymentPeriodWeeks: paymentPeriodWeeks != null ? Math.round(paymentPeriodWeeks) : null,
+        prepaidSessionCount,
+        firstPaymentExtraWeeks: Math.round(firstPaymentExtraWeeks),
+        paymentInfo: paymentInfo || null,
+        collectorUserId,
+        homeVisibleWeeks,
+      })
+      .where(eq(seasons.id, seasonId))
+      .run();
 
-  const updated = db.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
-  syncSeasonPaymentInstallments(updated);
-  syncSeasonPrepayLedger(updated);
+    const updated = executor.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
+    syncSeasonPaymentInstallmentsTx(executor, updated);
+    syncSeasonPrepayLedgerTx(executor, updated);
+  });
 
   audit({
     communityId: season.communityId,
@@ -290,37 +300,51 @@ export async function sendSeasonInstallmentPayment(formData: FormData) {
     db.select().from(users).where(eq(users.id, collectorId)).get()?.name ?? "the collector";
   const t = now();
   const amountCents = target.amountCents;
+  const billedIds: string[] = [];
 
-  db.update(seasonPaymentInstallments)
-    .set({ status: "requested", requestedAt: t, updatedAt: t })
-    .where(eq(seasonPaymentInstallments.id, target.id))
-    .run();
-
-  if (target.installmentIndex === 1 && !season.paymentRequestedAt) {
-    db.update(seasons).set({ paymentRequestedAt: t, collectorUserId: collectorId }).where(eq(seasons.id, seasonId)).run();
-  } else {
-    db.update(seasons).set({ collectorUserId: collectorId }).where(eq(seasons.id, seasonId)).run();
-  }
-
-  for (const row of contractPlayers) {
-    if (row.userId === collectorId) continue;
-    db.insert(ledgerEntries)
-      .values({
-        id: createId(),
-        communityId: community.id,
-        fromUserId: row.userId,
-        toUserId: collectorId,
-        amountCents,
-        reason: "contract_prepay",
-        status: "pending",
-        seasonId: season.id,
-        seasonPaymentInstallmentId: target.id,
-        installmentIndex: target.installmentIndex,
-        createdAt: t,
-      })
+  db.transaction((tx) => {
+    const executor = tx;
+    executor
+      .update(seasonPaymentInstallments)
+      .set({ status: "requested", requestedAt: t, updatedAt: t })
+      .where(eq(seasonPaymentInstallments.id, target.id))
       .run();
+
+    if (target.installmentIndex === 1 && !season.paymentRequestedAt) {
+      executor
+        .update(seasons)
+        .set({ paymentRequestedAt: t, collectorUserId: collectorId })
+        .where(eq(seasons.id, seasonId))
+        .run();
+    } else {
+      executor.update(seasons).set({ collectorUserId: collectorId }).where(eq(seasons.id, seasonId)).run();
+    }
+
+    for (const row of contractPlayers) {
+      if (row.userId === collectorId) continue;
+      executor
+        .insert(ledgerEntries)
+        .values({
+          id: createId(),
+          communityId: community.id,
+          fromUserId: row.userId,
+          toUserId: collectorId,
+          amountCents,
+          reason: "contract_prepay",
+          status: "pending",
+          seasonId: season.id,
+          seasonPaymentInstallmentId: target.id,
+          installmentIndex: target.installmentIndex,
+          createdAt: t,
+        })
+        .run();
+      billedIds.push(row.userId);
+    }
+  });
+
+  for (const userId of billedIds) {
     await notify({
-      userId: row.userId,
+      userId,
       communityId: community.id,
       type: "cost_posted",
       title: `Season payment #${target.installmentIndex} · ${season.name}`,
@@ -353,8 +377,8 @@ export async function sendSeasonPaymentRequest(formData: FormData) {
   return sendSeasonInstallmentPayment(formData);
 }
 
-function agreeSignups(seasonId: string) {
-  return db
+function agreeSignups(seasonId: string, executor: DbExecutor = db) {
+  return executor
     .select()
     .from(seasonSignups)
     .where(eq(seasonSignups.seasonId, seasonId))
@@ -362,16 +386,17 @@ function agreeSignups(seasonId: string) {
     .filter((row) => row.intent !== "decline");
 }
 
-function ensureSeasonSessions(season: typeof seasons.$inferSelect) {
-  const existing = db.select().from(seasonSessions).where(eq(seasonSessions.seasonId, season.id)).all();
+function ensureSeasonSessions(season: typeof seasons.$inferSelect, executor: DbExecutor = db) {
+  const existing = executor.select().from(seasonSessions).where(eq(seasonSessions.seasonId, season.id)).all();
   if (existing.length > 0) return existing;
-  const community = db.select().from(communities).where(eq(communities.id, season.communityId)).get();
+  const community = executor.select().from(communities).where(eq(communities.id, season.communityId)).get();
   if (!community) return [];
   const weekdays = JSON.parse(season.weekdays) as number[];
   const dates = eachSeasonDate(season.startDate, season.endDate, weekdays);
   const t = now();
   for (const date of dates) {
-    db.insert(seasonSessions)
+    executor
+      .insert(seasonSessions)
       .values({
         id: createId(),
         seasonId: season.id,
@@ -382,14 +407,15 @@ function ensureSeasonSessions(season: typeof seasons.$inferSelect) {
       })
       .run();
   }
-  return db.select().from(seasonSessions).where(eq(seasonSessions.seasonId, season.id)).all();
+  return executor.select().from(seasonSessions).where(eq(seasonSessions.seasonId, season.id)).all();
 }
 
-function writeContractsFromAgrees(seasonId: string) {
+function writeContractsFromAgrees(seasonId: string, executor: DbExecutor = db) {
   const t = now();
-  for (const signup of agreeSignups(seasonId)) {
-    if (hasContract(seasonId, signup.userId)) continue;
-    db.insert(contracts)
+  for (const signup of agreeSignups(seasonId, executor)) {
+    if (hasContract(seasonId, signup.userId, executor)) continue;
+    executor
+      .insert(contracts)
       .values({
         id: createId(),
         seasonId,
@@ -401,20 +427,21 @@ function writeContractsFromAgrees(seasonId: string) {
   }
 }
 
-function slotContractsOnFutureNights(season: typeof seasons.$inferSelect) {
+function slotContractsOnFutureNights(season: typeof seasons.$inferSelect, executor: DbExecutor = db) {
   const t = now();
-  const sessions = ensureSeasonSessions(season);
+  const sessions = ensureSeasonSessions(season, executor);
   const future = sessions.filter((session) => session.startsAt >= t);
-  const holders = db.select().from(contracts).where(eq(contracts.seasonId, season.id)).all();
+  const holders = executor.select().from(contracts).where(eq(contracts.seasonId, season.id)).all();
   for (const holder of holders) {
     for (const session of future) {
-      const existing = db
+      const existing = executor
         .select()
         .from(sessionSlots)
         .where(and(eq(sessionSlots.sessionId, session.id), eq(sessionSlots.userId, holder.userId)))
         .get();
       if (existing) continue;
-      db.insert(sessionSlots)
+      executor
+        .insert(sessionSlots)
         .values({
           id: createId(),
           sessionId: session.id,
@@ -437,8 +464,11 @@ export async function closeSeasonSignup(seasonId: string) {
   requireAdmin(season.communityId, user.id);
   if (season.status !== "signup") return { error: "The agreement is already closed." };
 
-  writeContractsFromAgrees(seasonId);
-  db.update(seasons).set({ status: "agreed" }).where(eq(seasons.id, seasonId)).run();
+  db.transaction((tx) => {
+    const executor = tx;
+    writeContractsFromAgrees(seasonId, executor);
+    executor.update(seasons).set({ status: "agreed" }).where(eq(seasons.id, seasonId)).run();
+  });
 
   audit({
     communityId: season.communityId,
@@ -509,8 +539,11 @@ export async function createSeasonNights(seasonId: string) {
   if (season.status === "cancelled") return { error: "This season was cancelled." };
   if (season.status !== "agreed") return { error: "This season is not ready for nights." };
 
-  slotContractsOnFutureNights(season);
-  db.update(seasons).set({ status: "locked" }).where(eq(seasons.id, seasonId)).run();
+  db.transaction((tx) => {
+    const executor = tx;
+    slotContractsOnFutureNights(season, executor);
+    executor.update(seasons).set({ status: "locked" }).where(eq(seasons.id, seasonId)).run();
+  });
 
   audit({
     communityId: season.communityId,
@@ -545,8 +578,10 @@ export async function cancelSeason(seasonId: string) {
   requireAdmin(season.communityId, user.id);
   if (season.status === "cancelled") return { error: "This season is already cancelled." };
 
-  db.update(seasons).set({ status: "cancelled" }).where(eq(seasons.id, seasonId)).run();
-  db.update(seasonSessions).set({ status: "cancelled" }).where(eq(seasonSessions.seasonId, seasonId)).run();
+  db.transaction((tx) => {
+    tx.update(seasons).set({ status: "cancelled" }).where(eq(seasons.id, seasonId)).run();
+    tx.update(seasonSessions).set({ status: "cancelled" }).where(eq(seasonSessions.seasonId, seasonId)).run();
+  });
 
   audit({
     communityId: season.communityId,
@@ -679,51 +714,57 @@ export async function addContract(formData: FormData) {
   if (hasContract(seasonId, target.id)) return { error: "They already have a contract." };
 
   const t = now();
-  db.insert(contracts)
-    .values({
-      id: createId(),
-      seasonId,
-      userId: target.id,
-      prepaid: true,
-      createdAt: t,
-    })
-    .run();
-
-  const future = db
-    .select()
-    .from(seasonSessions)
-    .where(and(eq(seasonSessions.seasonId, seasonId), gte(seasonSessions.startsAt, t)))
-    .all()
-    .filter((s) => s.status !== "cancelled");
-
-  for (const session of future) {
-    const existing = db
-      .select()
-      .from(sessionSlots)
-      .where(and(eq(sessionSlots.sessionId, session.id), eq(sessionSlots.userId, target.id)))
-      .get();
-    if (existing) {
-      db.update(sessionSlots)
-        .set({ kind: "contract", status: "contract_present", updatedAt: t })
-        .where(eq(sessionSlots.id, existing.id))
-        .run();
-      continue;
-    }
-    db.insert(sessionSlots)
+  db.transaction((tx) => {
+    const executor = tx;
+    executor
+      .insert(contracts)
       .values({
         id: createId(),
-        sessionId: session.id,
+        seasonId,
         userId: target.id,
-        kind: "contract",
-        status: "contract_present",
+        prepaid: true,
         createdAt: t,
-        updatedAt: t,
       })
       .run();
-  }
 
-  const refreshed = db.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
-  syncSeasonPrepayLedger(refreshed);
+    const future = executor
+      .select()
+      .from(seasonSessions)
+      .where(and(eq(seasonSessions.seasonId, seasonId), gte(seasonSessions.startsAt, t)))
+      .all()
+      .filter((s) => s.status !== "cancelled");
+
+    for (const session of future) {
+      const existing = executor
+        .select()
+        .from(sessionSlots)
+        .where(and(eq(sessionSlots.sessionId, session.id), eq(sessionSlots.userId, target.id)))
+        .get();
+      if (existing) {
+        executor
+          .update(sessionSlots)
+          .set({ kind: "contract", status: "contract_present", updatedAt: t })
+          .where(eq(sessionSlots.id, existing.id))
+          .run();
+        continue;
+      }
+      executor
+        .insert(sessionSlots)
+        .values({
+          id: createId(),
+          sessionId: session.id,
+          userId: target.id,
+          kind: "contract",
+          status: "contract_present",
+          createdAt: t,
+          updatedAt: t,
+        })
+        .run();
+    }
+
+    const refreshed = executor.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
+    syncSeasonPrepayLedgerTx(executor, refreshed);
+  });
 
   const community = db.select().from(communities).where(eq(communities.id, season.communityId)).get();
   if (!community) return { error: "Community not found." };
@@ -787,27 +828,30 @@ export async function removeContract(formData: FormData) {
   }
 
   const t = now();
-  db.delete(contracts).where(eq(contracts.id, existing.id)).run();
+  db.transaction((tx) => {
+    const executor = tx;
+    executor.delete(contracts).where(eq(contracts.id, existing.id)).run();
 
-  const future = db
-    .select()
-    .from(seasonSessions)
-    .where(and(eq(seasonSessions.seasonId, seasonId), gte(seasonSessions.startsAt, t)))
-    .all()
-    .filter((s) => s.status !== "cancelled");
-  for (const session of future) {
-    const slot = db
+    const future = executor
       .select()
-      .from(sessionSlots)
-      .where(and(eq(sessionSlots.sessionId, session.id), eq(sessionSlots.userId, userId)))
-      .get();
-    if (slot && slot.kind === "contract") {
-      db.delete(sessionSlots).where(eq(sessionSlots.id, slot.id)).run();
+      .from(seasonSessions)
+      .where(and(eq(seasonSessions.seasonId, seasonId), gte(seasonSessions.startsAt, t)))
+      .all()
+      .filter((s) => s.status !== "cancelled");
+    for (const session of future) {
+      const slot = executor
+        .select()
+        .from(sessionSlots)
+        .where(and(eq(sessionSlots.sessionId, session.id), eq(sessionSlots.userId, userId)))
+        .get();
+      if (slot && slot.kind === "contract") {
+        executor.delete(sessionSlots).where(eq(sessionSlots.id, slot.id)).run();
+      }
     }
-  }
 
-  const refreshed = db.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
-  syncSeasonPrepayLedger(refreshed);
+    const refreshed = executor.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
+    syncSeasonPrepayLedgerTx(executor, refreshed);
+  });
 
   const community = db.select().from(communities).where(eq(communities.id, season.communityId)).get();
   if (community) {
@@ -850,28 +894,32 @@ export async function replaceContractMember(formData: FormData) {
   requireMember(season.communityId, toUserId);
   if (hasContract(seasonId, toUserId)) return { error: "That member is already on the contract." };
 
-  const result = transferRemainingContract(seasonId, fromUserId, toUserId, now());
+  const result = db.transaction((tx) => {
+    const executor = tx;
+    const transferred = transferRemainingContract(seasonId, fromUserId, toUserId, now(), executor);
+    if ("error" in transferred) return transferred;
+
+    const openRows = executor
+      .select()
+      .from(ledgerEntries)
+      .where(
+        and(
+          eq(ledgerEntries.seasonId, seasonId),
+          eq(ledgerEntries.reason, "contract_prepay"),
+          eq(ledgerEntries.fromUserId, fromUserId),
+        ),
+      )
+      .all()
+      .filter((r) => r.status === "pending" || r.status === "claimed");
+    for (const row of openRows) {
+      executor.update(ledgerEntries).set({ fromUserId: toUserId }).where(eq(ledgerEntries.id, row.id)).run();
+    }
+
+    const refreshed = executor.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
+    syncSeasonPrepayLedgerTx(executor, refreshed);
+    return transferred;
+  });
   if ("error" in result) return result;
-
-  // Move open prepay ledger rows to the replacement.
-  const openRows = db
-    .select()
-    .from(ledgerEntries)
-    .where(
-      and(
-        eq(ledgerEntries.seasonId, seasonId),
-        eq(ledgerEntries.reason, "contract_prepay"),
-        eq(ledgerEntries.fromUserId, fromUserId),
-      ),
-    )
-    .all()
-    .filter((r) => r.status === "pending" || r.status === "claimed");
-  for (const row of openRows) {
-    db.update(ledgerEntries).set({ fromUserId: toUserId }).where(eq(ledgerEntries.id, row.id)).run();
-  }
-
-  const refreshed = db.select().from(seasons).where(eq(seasons.id, seasonId)).get()!;
-  syncSeasonPrepayLedger(refreshed);
 
   const community = db.select().from(communities).where(eq(communities.id, season.communityId)).get();
   const fromName = db.select().from(users).where(eq(users.id, fromUserId)).get()?.name ?? "Member";
@@ -913,18 +961,20 @@ function transferRemainingContract(
   fromUserId: string,
   toUserId: string,
   fromStartsAt: number,
+  executor: DbExecutor = db,
 ) {
-  const existing = db
+  const existing = executor
     .select()
     .from(contracts)
     .where(and(eq(contracts.seasonId, seasonId), eq(contracts.userId, fromUserId)))
     .get();
   if (!existing) return { error: "That contract is no longer available." };
-  if (hasContract(seasonId, toUserId)) return { error: "You already have a contract place." };
+  if (hasContract(seasonId, toUserId, executor)) return { error: "You already have a contract place." };
 
   const t = now();
-  db.delete(contracts).where(eq(contracts.id, existing.id)).run();
-  db.insert(contracts)
+  executor.delete(contracts).where(eq(contracts.id, existing.id)).run();
+  executor
+    .insert(contracts)
     .values({
       id: createId(),
       seasonId,
@@ -934,7 +984,7 @@ function transferRemainingContract(
     })
     .run();
 
-  const remainingNights = db
+  const remainingNights = executor
     .select()
     .from(seasonSessions)
     .where(and(eq(seasonSessions.seasonId, seasonId), gte(seasonSessions.startsAt, fromStartsAt)))
@@ -943,25 +993,27 @@ function transferRemainingContract(
   const laterNights = remainingNights.filter((row) => row.startsAt > fromStartsAt);
 
   for (const night of laterNights) {
-    const fromSlot = db
+    const fromSlot = executor
       .select()
       .from(sessionSlots)
       .where(and(eq(sessionSlots.sessionId, night.id), eq(sessionSlots.userId, fromUserId)))
       .get();
-    if (fromSlot) db.delete(sessionSlots).where(eq(sessionSlots.id, fromSlot.id)).run();
+    if (fromSlot) executor.delete(sessionSlots).where(eq(sessionSlots.id, fromSlot.id)).run();
 
-    const toSlot = db
+    const toSlot = executor
       .select()
       .from(sessionSlots)
       .where(and(eq(sessionSlots.sessionId, night.id), eq(sessionSlots.userId, toUserId)))
       .get();
     if (toSlot) {
-      db.update(sessionSlots)
+      executor
+        .update(sessionSlots)
         .set({ kind: "contract", status: "contract_present", invitedById: fromUserId, updatedAt: t })
         .where(eq(sessionSlots.id, toSlot.id))
         .run();
     } else {
-      db.insert(sessionSlots)
+      executor
+        .insert(sessionSlots)
         .values({
           id: createId(),
           sessionId: night.id,
@@ -1002,10 +1054,6 @@ export async function markContractAbsent(formData: FormData) {
   }
 
   const t = now();
-  db.update(sessionSlots)
-    .set({ status: "contract_absent", updatedAt: t })
-    .where(eq(sessionSlots.id, slot.id))
-    .run();
 
   const community = db.select().from(communities).where(eq(communities.id, session.communityId)).get();
   const season = db.select().from(seasons).where(eq(seasons.id, session.seasonId)).get();
@@ -1030,18 +1078,24 @@ export async function markContractAbsent(formData: FormData) {
       toUserName = target.name;
     }
     const invitationId = createId();
-    db.insert(invitations)
-      .values({
-        id: invitationId,
-        sessionId,
-        fromUserId: user.id,
-        type: inviteType,
-        toUserId,
-        status: "open",
-        paymentInfo: paymentInfo || null,
-        createdAt: t,
-      })
-      .run();
+    db.transaction((tx) => {
+      tx.update(sessionSlots)
+        .set({ status: "contract_absent", updatedAt: t })
+        .where(eq(sessionSlots.id, slot.id))
+        .run();
+      tx.insert(invitations)
+        .values({
+          id: invitationId,
+          sessionId,
+          fromUserId: user.id,
+          type: inviteType,
+          toUserId,
+          status: "open",
+          paymentInfo: paymentInfo || null,
+          createdAt: t,
+        })
+        .run();
+    });
 
     const nightLabel = formatEventWhen(session.startsAt, community.timezone, true, season.durationMinutes);
     const payHint = paymentInfo ? ` Pay them via: ${paymentInfo}.` : "";
@@ -1074,6 +1128,10 @@ export async function markContractAbsent(formData: FormData) {
       );
     }
   } else {
+    db.update(sessionSlots)
+      .set({ status: "contract_absent", updatedAt: t })
+      .where(eq(sessionSlots.id, slot.id))
+      .run();
     const nightLabel = formatEventWhen(session.startsAt, community.timezone, true, season.durationMinutes);
     await notifyMany(nonContractMemberIds(community.id, season.id), {
       communityId: community.id,
@@ -1203,25 +1261,26 @@ export async function decideWaitlist(formData: FormData) {
   }
 
   const t = now();
-  db.update(sessionSlots)
-    .set({ status: "occasional_approved", updatedAt: t })
-    .where(eq(sessionSlots.id, slotId))
-    .run();
-
   const collectorId = season.collectorUserId ?? primaryAdminId(community.id);
-  db.insert(ledgerEntries)
-    .values({
-      id: createId(),
-      communityId: community.id,
-      fromUserId: slot.userId,
-      toUserId: collectorId,
-      amountCents: premium,
-      reason: "occasional_fee",
-      status: "pending",
-      sessionId: session.id,
-      createdAt: t,
-    })
-    .run();
+  db.transaction((tx) => {
+    tx.update(sessionSlots)
+      .set({ status: "occasional_approved", updatedAt: t })
+      .where(eq(sessionSlots.id, slotId))
+      .run();
+    tx.insert(ledgerEntries)
+      .values({
+        id: createId(),
+        communityId: community.id,
+        fromUserId: slot.userId,
+        toUserId: collectorId,
+        amountCents: premium,
+        reason: "occasional_fee",
+        status: "pending",
+        sessionId: session.id,
+        createdAt: t,
+      })
+      .run();
+  });
 
   audit({
     communityId: community.id,
@@ -1278,19 +1337,6 @@ export async function claimInvitation(formData: FormData) {
   if (!community || !season) return { error: "Season not found." };
   if (!season.regularPriceCents) return { error: "Set the contract session rate before filling replacements." };
 
-  let remainingNightCount = 1;
-  if (mode === "contract") {
-    const transferred = transferRemainingContract(
-      session.seasonId,
-      invitation.fromUserId,
-      user.id,
-      session.startsAt,
-    );
-    if ("error" in transferred) return transferred;
-    remainingNightCount = transferred.remainingNightCount;
-  }
-
-  const amountCents = season.regularPriceCents * remainingNightCount;
   const payee = db.select().from(users).where(eq(users.id, invitation.fromUserId)).get();
   const payeeName = payee?.name ?? "the contract player";
   const paymentHint =
@@ -1300,34 +1346,58 @@ export async function claimInvitation(formData: FormData) {
     null;
 
   const t = now();
-  db.update(invitations).set({ status: "claimed" }).where(eq(invitations.id, invitationId)).run();
-  db.insert(sessionSlots)
-    .values({
-      id: createId(),
-      sessionId: session.id,
-      userId: user.id,
-      kind: mode === "contract" ? "contract" : "replacement",
-      status: mode === "contract" ? "contract_present" : "replacement_filled",
-      invitedById: invitation.fromUserId,
-      createdAt: t,
-      updatedAt: t,
-    })
-    .run();
+  const claimed = db.transaction((tx) => {
+    const executor = tx;
+    let remainingNightCount = 1;
+    if (mode === "contract") {
+      const transferred = transferRemainingContract(
+        session.seasonId,
+        invitation.fromUserId,
+        user.id,
+        session.startsAt,
+        executor,
+      );
+      if ("error" in transferred) return transferred;
+      remainingNightCount = transferred.remainingNightCount;
+    }
 
-  db.insert(ledgerEntries)
-    .values({
-      id: createId(),
-      communityId: community.id,
-      fromUserId: user.id,
-      toUserId: invitation.fromUserId,
-      amountCents,
-      reason: mode === "contract" ? "contract_takeover" : "replacement_to_player",
-      status: "pending",
-      sessionId: session.id,
-      seasonId: season.id,
-      createdAt: t,
-    })
-    .run();
+    const amountCents = season.regularPriceCents * remainingNightCount;
+    executor.update(invitations).set({ status: "claimed" }).where(eq(invitations.id, invitationId)).run();
+    executor
+      .insert(sessionSlots)
+      .values({
+        id: createId(),
+        sessionId: session.id,
+        userId: user.id,
+        kind: mode === "contract" ? "contract" : "replacement",
+        status: mode === "contract" ? "contract_present" : "replacement_filled",
+        invitedById: invitation.fromUserId,
+        createdAt: t,
+        updatedAt: t,
+      })
+      .run();
+
+    executor
+      .insert(ledgerEntries)
+      .values({
+        id: createId(),
+        communityId: community.id,
+        fromUserId: user.id,
+        toUserId: invitation.fromUserId,
+        amountCents,
+        reason: mode === "contract" ? "contract_takeover" : "replacement_to_player",
+        status: "pending",
+        sessionId: session.id,
+        seasonId: season.id,
+        createdAt: t,
+      })
+      .run();
+    return { ok: true as const, remainingNightCount, amountCents };
+  });
+  if ("error" in claimed) return claimed;
+  if (!("amountCents" in claimed)) return { error: "Could not claim this invitation." };
+  const remainingNightCount = claimed.remainingNightCount;
+  const amountCents = claimed.amountCents;
 
   audit({
     communityId: community.id,

@@ -68,13 +68,29 @@ export async function verifyLedgerPayment(entryId: string) {
     return { error: "Wait until the payer marks I have paid." };
   }
 
-  db.update(ledgerEntries)
-    .set({ status: "settled", settledAt: now(), settledById: user.id })
-    .where(eq(ledgerEntries.id, entryId))
-    .run();
-
   const community = db.select().from(communities).where(eq(communities.id, entry.communityId)).get();
   if (!community) return { error: "Community not found." };
+
+  db.transaction((tx) => {
+    tx.update(ledgerEntries)
+      .set({ status: "settled", settledAt: now(), settledById: user.id })
+      .where(eq(ledgerEntries.id, entryId))
+      .run();
+    if (entry.weeklyEventId) {
+      const rows = tx
+        .select()
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.weeklyEventId, entry.weeklyEventId))
+        .all();
+      const allSettled = rows.length > 0 && rows.every((r) => r.status === "settled");
+      if (allSettled) {
+        const weekly = tx.select().from(weeklyEvents).where(eq(weeklyEvents.id, entry.weeklyEventId)).get();
+        if (weekly && weekly.status !== "completed" && weekly.status !== "cancelled") {
+          tx.update(weeklyEvents).set({ status: "completed" }).where(eq(weeklyEvents.id, weekly.id)).run();
+        }
+      }
+    }
+  });
 
   audit({
     communityId: community.id,
@@ -97,18 +113,14 @@ export async function verifyLedgerPayment(entryId: string) {
   }
 
   if (entry.weeklyEventId && eventLedgerAllSettled(entry.weeklyEventId)) {
-    const weekly = db.select().from(weeklyEvents).where(eq(weeklyEvents.id, entry.weeklyEventId)).get();
-    if (weekly && weekly.status !== "completed" && weekly.status !== "cancelled") {
-      db.update(weeklyEvents).set({ status: "completed" }).where(eq(weeklyEvents.id, weekly.id)).run();
-      audit({
-        communityId: community.id,
-        actorId: user.id,
-        action: "weekly.close",
-        entityType: "weekly_event",
-        entityId: weekly.id,
-        meta: { reason: "all_shares_verified" },
-      });
-    }
+    audit({
+      communityId: community.id,
+      actorId: user.id,
+      action: "weekly.close",
+      entityType: "weekly_event",
+      entityId: entry.weeklyEventId,
+      meta: { reason: "all_shares_verified" },
+    });
   }
 
   revalidatePath(`/app/c/${community.slug}/ledger`);

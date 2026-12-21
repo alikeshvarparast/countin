@@ -1,17 +1,18 @@
 import { and, eq } from "drizzle-orm";
 import { primaryAdminId } from "@/lib/access";
 import { db } from "@/lib/db";
+import type { DbExecutor } from "@/lib/db/executor";
 import { contracts, ledgerEntries, seasonPaymentInstallments, seasons } from "@/lib/db/schema";
 import { createId, now } from "@/lib/id";
 import { buildSeasonPaymentSchedule } from "@/lib/season-billing";
 
 /** Upsert planned installments from the schedule; leave requested rows' structure stable. */
-export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelect) {
+export function syncSeasonPaymentInstallmentsTx(tx: DbExecutor, season: typeof seasons.$inferSelect) {
   const schedule = buildSeasonPaymentSchedule({
     ...season,
     firstPaymentLastWeeks: season.firstPaymentExtraWeeks,
   });
-  const existing = db
+  const existing = tx
     .select()
     .from(seasonPaymentInstallments)
     .where(eq(seasonPaymentInstallments.seasonId, season.id))
@@ -22,10 +23,10 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
   if (!schedule) {
     for (const row of existing) {
       if (row.status === "planned") {
-        db.delete(seasonPaymentInstallments).where(eq(seasonPaymentInstallments.id, row.id)).run();
+        tx.delete(seasonPaymentInstallments).where(eq(seasonPaymentInstallments.id, row.id)).run();
       }
     }
-    return db
+    return tx
       .select()
       .from(seasonPaymentInstallments)
       .where(eq(seasonPaymentInstallments.seasonId, season.id))
@@ -38,7 +39,7 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
     const row = byIndex.get(item.index);
     const weeksJson = JSON.stringify(item.weeks);
     if (!row) {
-      db.insert(seasonPaymentInstallments)
+      tx.insert(seasonPaymentInstallments)
         .values({
           id: createId(),
           seasonId: season.id,
@@ -56,7 +57,7 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
       continue;
     }
     if (row.status === "planned") {
-      db.update(seasonPaymentInstallments)
+      tx.update(seasonPaymentInstallments)
         .set({
           weeksJson,
           label: item.label,
@@ -66,7 +67,7 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
         .where(eq(seasonPaymentInstallments.id, row.id))
         .run();
     } else if (row.status === "requested") {
-      db.update(seasonPaymentInstallments)
+      tx.update(seasonPaymentInstallments)
         .set({ amountCents: item.amountCents, label: item.label, weeksJson, updatedAt: t })
         .where(eq(seasonPaymentInstallments.id, row.id))
         .run();
@@ -75,13 +76,13 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
 
   for (const row of existing) {
     if (row.status === "planned" && !scheduleIndexes.has(row.installmentIndex)) {
-      db.delete(seasonPaymentInstallments).where(eq(seasonPaymentInstallments.id, row.id)).run();
+      tx.delete(seasonPaymentInstallments).where(eq(seasonPaymentInstallments.id, row.id)).run();
     }
   }
 
   // Legacy: first payment already sent before installments table existed.
   if (season.paymentRequestedAt) {
-    const first = db
+    const first = tx
       .select()
       .from(seasonPaymentInstallments)
       .where(
@@ -92,7 +93,7 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
       )
       .get();
     if (first && first.status === "planned") {
-      db.update(seasonPaymentInstallments)
+      tx.update(seasonPaymentInstallments)
         .set({
           status: "requested",
           requestedAt: season.paymentRequestedAt,
@@ -100,13 +101,13 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
         })
         .where(eq(seasonPaymentInstallments.id, first.id))
         .run();
-      for (const ledger of db
+      for (const ledger of tx
         .select()
         .from(ledgerEntries)
         .where(and(eq(ledgerEntries.seasonId, season.id), eq(ledgerEntries.reason, "contract_prepay")))
         .all()) {
         if (ledger.seasonPaymentInstallmentId) continue;
-        db.update(ledgerEntries)
+        tx.update(ledgerEntries)
           .set({
             seasonPaymentInstallmentId: first.id,
             installmentIndex: 1,
@@ -117,7 +118,7 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
     }
   }
 
-  return db
+  return tx
     .select()
     .from(seasonPaymentInstallments)
     .where(eq(seasonPaymentInstallments.seasonId, season.id))
@@ -125,16 +126,21 @@ export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelec
     .sort((a, b) => a.installmentIndex - b.installmentIndex);
 }
 
+export function syncSeasonPaymentInstallments(season: typeof seasons.$inferSelect) {
+  return db.transaction((tx) => syncSeasonPaymentInstallmentsTx(tx, season));
+}
+
 function syncInstallmentLedger(
+  tx: DbExecutor,
   season: typeof seasons.$inferSelect,
   installment: typeof seasonPaymentInstallments.$inferSelect,
 ) {
   if (installment.status !== "requested") return;
   const amountCents = installment.amountCents;
   const collectorId = season.collectorUserId ?? primaryAdminId(season.communityId);
-  const contractPlayers = db.select().from(contracts).where(eq(contracts.seasonId, season.id)).all();
+  const contractPlayers = tx.select().from(contracts).where(eq(contracts.seasonId, season.id)).all();
   const contractIds = new Set(contractPlayers.map((c) => c.userId));
-  const existing = db
+  const existing = tx
     .select()
     .from(ledgerEntries)
     .where(
@@ -148,7 +154,7 @@ function syncInstallmentLedger(
 
   const legacy =
     installment.installmentIndex === 1
-      ? db
+      ? tx
           .select()
           .from(ledgerEntries)
           .where(
@@ -161,7 +167,7 @@ function syncInstallmentLedger(
   for (const row of [...existing, ...legacy]) {
     if (row.status === "settled") {
       if (!row.seasonPaymentInstallmentId) {
-        db.update(ledgerEntries)
+        tx.update(ledgerEntries)
           .set({
             seasonPaymentInstallmentId: installment.id,
             installmentIndex: installment.installmentIndex,
@@ -172,10 +178,10 @@ function syncInstallmentLedger(
       continue;
     }
     if (!contractIds.has(row.fromUserId) || row.fromUserId === collectorId) {
-      db.delete(ledgerEntries).where(eq(ledgerEntries.id, row.id)).run();
+      tx.delete(ledgerEntries).where(eq(ledgerEntries.id, row.id)).run();
       continue;
     }
-    db.update(ledgerEntries)
+    tx.update(ledgerEntries)
       .set({
         amountCents,
         toUserId: collectorId,
@@ -186,7 +192,7 @@ function syncInstallmentLedger(
       .run();
   }
 
-  const linked = db
+  const linked = tx
     .select()
     .from(ledgerEntries)
     .where(
@@ -205,7 +211,7 @@ function syncInstallmentLedger(
   for (const row of contractPlayers) {
     if (row.userId === collectorId) continue;
     if (openFrom.has(row.userId) || settledFrom.has(row.userId)) continue;
-    db.insert(ledgerEntries)
+    tx.insert(ledgerEntries)
       .values({
         id: createId(),
         communityId: season.communityId,
@@ -224,7 +230,13 @@ function syncInstallmentLedger(
 }
 
 /** Keep pending/claimed season prepay rows aligned with requested installments and roster. */
+export function syncSeasonPrepayLedgerTx(tx: DbExecutor, season: typeof seasons.$inferSelect) {
+  const rows = syncSeasonPaymentInstallmentsTx(tx, season).filter((row) => row.status === "requested");
+  for (const row of rows) syncInstallmentLedger(tx, season, row);
+}
+
 export function syncSeasonPrepayLedger(season: typeof seasons.$inferSelect) {
-  const rows = syncSeasonPaymentInstallments(season).filter((row) => row.status === "requested");
-  for (const row of rows) syncInstallmentLedger(season, row);
+  db.transaction((tx) => {
+    syncSeasonPrepayLedgerTx(tx, season);
+  });
 }

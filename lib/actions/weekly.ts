@@ -14,9 +14,12 @@ import {
 } from "@/lib/access";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
+import type { DbExecutor } from "@/lib/db/executor";
+
 import {
   communities,
   eventGuests,
+  eventWaitlist,
   ledgerEntries,
   pollOptions,
   polls,
@@ -27,7 +30,14 @@ import {
   votes,
 } from "@/lib/db/schema";
 import { createId, now } from "@/lib/id";
-import { goingHeadcount, notifyCollector, syncWeeklyShares, attendanceShares, splitCents } from "@/lib/ledger";
+import {
+  goingHeadcount,
+  notifyCollector,
+  syncWeeklyShares,
+  syncWeeklySharesTx,
+  attendanceShares,
+  splitCents,
+} from "@/lib/ledger";
 import { currentEventVotes, logVote } from "@/lib/votes";
 import { notify, notifyMany } from "@/lib/notify";
 import { createOfflinePayer } from "@/lib/offline-payer";
@@ -104,42 +114,44 @@ export async function createWeeklyEvent(formData: FormData) {
     if (optionLabels.length < 2) return { error: "Add at least two time options for the poll." };
     const pollCloses = localInputToMs(String(formData.get("pollClosesAt") ?? ""));
 
-    db.insert(weeklyEvents)
-      .values({
-        id,
-        communityId: community.id,
-        title,
-        location: location || null,
-        minPlayers,
-        status: "polling",
-        hasTime: false,
-        createdById: user.id,
-        createdAt: t,
-        ...paymentFields,
-      })
-      .run();
-
-    const pollId = createId();
-    db.insert(polls)
-      .values({
-        id: pollId,
-        eventId: id,
-        question: `When should we play ${title}?`,
-        closesAt: pollCloses,
-        createdAt: t,
-      })
-      .run();
-
-    for (const label of optionLabels) {
-      db.insert(pollOptions)
+    db.transaction((tx) => {
+      tx.insert(weeklyEvents)
         .values({
-          id: createId(),
-          pollId,
-          label,
-          startsAt: localInputToMs(label),
+          id,
+          communityId: community.id,
+          title,
+          location: location || null,
+          minPlayers,
+          status: "polling",
+          hasTime: false,
+          createdById: user.id,
+          createdAt: t,
+          ...paymentFields,
         })
         .run();
-    }
+
+      const pollId = createId();
+      tx.insert(polls)
+        .values({
+          id: pollId,
+          eventId: id,
+          question: `When should we play ${title}?`,
+          closesAt: pollCloses,
+          createdAt: t,
+        })
+        .run();
+
+      for (const label of optionLabels) {
+        tx.insert(pollOptions)
+          .values({
+            id: createId(),
+            pollId,
+            label,
+            startsAt: localInputToMs(label),
+          })
+          .run();
+      }
+    });
 
     audit({
       communityId: community.id,
@@ -308,23 +320,28 @@ export async function votePoll(formData: FormData) {
   if (event.status !== "polling") return { error: "This poll is closed." };
   if (poll.closesAt && now() > poll.closesAt) return { error: "The poll has closed." };
 
-  const { votes: existing } = currentEventVotes(poll.id);
-  const mine = existing.filter((v) => v.userId === user.id);
-  const previousOptionId = mine[0]?.optionId ?? null;
-  for (const v of mine) {
-    db.delete(votes).where(eq(votes.id, v.id)).run();
-  }
-  db.insert(votes)
-    .values({ id: createId(), optionId, userId: user.id, createdAt: now() })
-    .run();
-  logVote({
-    kind: "event",
-    pollId: poll.id,
-    userId: user.id,
-    actorId: user.id,
-    optionId,
-    previousOptionId,
-    action: previousOptionId ? "change" : "cast",
+  db.transaction((tx) => {
+    const { votes: existing } = currentEventVotes(poll.id, tx);
+    const mine = existing.filter((v) => v.userId === user.id);
+    const previousOptionId = mine[0]?.optionId ?? null;
+    for (const v of mine) {
+      tx.delete(votes).where(eq(votes.id, v.id)).run();
+    }
+    tx.insert(votes)
+      .values({ id: createId(), optionId, userId: user.id, createdAt: now() })
+      .run();
+    logVote(
+      {
+        kind: "event",
+        pollId: poll.id,
+        userId: user.id,
+        actorId: user.id,
+        optionId,
+        previousOptionId,
+        action: previousOptionId ? "change" : "cast",
+      },
+      tx,
+    );
   });
 
   revalidatePath(`/app/c/${community.slug}/events/${event.id}`);
@@ -404,164 +421,190 @@ export async function setRsvp(formData: FormData) {
   }
 
   const community = db.select().from(communities).where(eq(communities.id, event.communityId)).get();
-  const { eventWaitlist } = await import("@/lib/db/schema");
   const t = now();
-  const existingWait = db
-    .select()
-    .from(eventWaitlist)
-    .where(and(eq(eventWaitlist.eventId, eventId), eq(eventWaitlist.userId, user.id)))
-    .get();
 
-  if (status === "waitlist") {
-    const existing = db
+  const outcome = db.transaction((tx) => {
+    const executor = tx;
+    const existingWait = executor
+      .select()
+      .from(eventWaitlist)
+      .where(and(eq(eventWaitlist.eventId, eventId), eq(eventWaitlist.userId, user.id)))
+      .get();
+
+    if (status === "waitlist") {
+      const existing = executor
+        .select()
+        .from(rsvps)
+        .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, user.id)))
+        .get();
+      if (existing) executor.delete(rsvps).where(eq(rsvps.id, existing.id)).run();
+      if (!existingWait) {
+        executor
+          .insert(eventWaitlist)
+          .values({ id: createId(), eventId, userId: user.id, createdAt: t })
+          .run();
+      }
+      return { kind: "waitlist" as const };
+    }
+
+    if (status === "going" && event.maxPlayers != null) {
+      const currentGoing = goingHeadcount(eventId, executor);
+      const alreadyGoing = executor
+        .select()
+        .from(rsvps)
+        .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, user.id), eq(rsvps.status, "going")))
+        .get();
+      if (!alreadyGoing && currentGoing >= event.maxPlayers) {
+        if (!existingWait) {
+          executor
+            .insert(eventWaitlist)
+            .values({ id: createId(), eventId, userId: user.id, createdAt: t })
+            .run();
+        }
+        return { kind: "waitlisted" as const };
+      }
+    }
+
+    if (existingWait) executor.delete(eventWaitlist).where(eq(eventWaitlist.id, existingWait.id)).run();
+
+    const existing = executor
       .select()
       .from(rsvps)
       .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, user.id)))
       .get();
-    if (existing) db.delete(rsvps).where(eq(rsvps.id, existing.id)).run();
-    if (!existingWait) {
-      db.insert(eventWaitlist)
-        .values({ id: createId(), eventId, userId: user.id, createdAt: t })
+
+    if (event.status === "booked" && existing?.status === "going" && status === "not_going") {
+      const { guests } = attendanceShares(eventId, executor);
+      const myGuestCount = guests.filter((g) => g.hostUserId === user.id).length;
+      const after = goingHeadcount(eventId, executor) - 1 - myGuestCount;
+      if (after < event.minPlayers && community) {
+        const existingReq = executor
+          .select()
+          .from(presenceCancelRequests)
+          .where(
+            and(eq(presenceCancelRequests.eventId, eventId), eq(presenceCancelRequests.userId, user.id)),
+          )
+          .get();
+        if (existingReq) {
+          executor
+            .update(presenceCancelRequests)
+            .set({ status: "pending", createdAt: t, decidedAt: null, decidedById: null })
+            .where(eq(presenceCancelRequests.id, existingReq.id))
+            .run();
+        } else {
+          executor
+            .insert(presenceCancelRequests)
+            .values({
+              id: createId(),
+              eventId,
+              userId: user.id,
+              status: "pending",
+              createdAt: t,
+            })
+            .run();
+        }
+        return { kind: "pendingCancel" as const };
+      }
+    }
+
+    if (existing) {
+      executor.update(rsvps).set({ status, updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
+    } else {
+      executor
+        .insert(rsvps)
+        .values({ id: createId(), eventId, userId: user.id, status, updatedAt: t })
         .run();
     }
-    revalidatePath(`/app/c/${community?.slug}`);
-    revalidatePath(`/app/c/${community?.slug}/events/${event.id}`);
-    return { ok: true };
-  }
 
-  if (status === "going" && event.maxPlayers != null) {
-    const currentGoing = goingHeadcount(eventId);
-    const alreadyGoing = db
-      .select()
-      .from(rsvps)
-      .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, user.id), eq(rsvps.status, "going")))
-      .get();
-    if (!alreadyGoing && currentGoing >= event.maxPlayers) {
-      if (!existingWait) {
-        db.insert(eventWaitlist)
-          .values({ id: createId(), eventId, userId: user.id, createdAt: t })
-          .run();
-      }
-      revalidatePath(`/app/c/${community?.slug}`);
-      revalidatePath(`/app/c/${community?.slug}/events/${event.id}`);
-      return { ok: true, waitlisted: true };
-    }
-  }
-
-  if (existingWait) db.delete(eventWaitlist).where(eq(eventWaitlist.id, existingWait.id)).run();
-
-  const existing = db
-    .select()
-    .from(rsvps)
-    .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, user.id)))
-    .get();
-
-  if (event.status === "booked" && existing?.status === "going" && status === "not_going") {
-    const { guests } = attendanceShares(eventId);
-    const myGuestCount = guests.filter((g) => g.hostUserId === user.id).length;
-    const after = goingHeadcount(eventId) - 1 - myGuestCount;
-    if (after < event.minPlayers && community) {
-      const existingReq = db
+    if (status === "going") {
+      const pendingLeave = executor
         .select()
         .from(presenceCancelRequests)
         .where(
-          and(eq(presenceCancelRequests.eventId, eventId), eq(presenceCancelRequests.userId, user.id)),
+          and(
+            eq(presenceCancelRequests.eventId, eventId),
+            eq(presenceCancelRequests.userId, user.id),
+            eq(presenceCancelRequests.status, "pending"),
+          ),
         )
         .get();
-      if (existingReq) {
-        db.update(presenceCancelRequests)
-          .set({ status: "pending", createdAt: t, decidedAt: null, decidedById: null })
-          .where(eq(presenceCancelRequests.id, existingReq.id))
-          .run();
-      } else {
-        db.insert(presenceCancelRequests)
-          .values({
-            id: createId(),
-            eventId,
-            userId: user.id,
-            status: "pending",
-            createdAt: t,
-          })
+      if (pendingLeave) {
+        executor
+          .update(presenceCancelRequests)
+          .set({ status: "cancelled", decidedAt: t, decidedById: user.id })
+          .where(eq(presenceCancelRequests.id, pendingLeave.id))
           .run();
       }
-
-      const warning = `${user.name} wants permission to cancel presence — that would drop below the minimum ${event.minPlayers} players.`;
-
-      const staffIds = new Set(listAdmins(community.id).map((a) => a.userId));
-      if (community.createdById) staffIds.add(community.createdById);
-      staffIds.delete(user.id);
-      const href = `/app/c/${community.slug}/events/${event.id}#presence-cancel`;
-      if (staffIds.size > 0) {
-        await notifyMany([...staffIds], {
-          communityId: community.id,
-          type: "presence_min_warning",
-          title: `Approve leave? · ${event.title}`,
-          body: warning,
-          href,
-        });
-      }
-      await notifyMany(
-        listApprovedMembers(community.id)
-          .map((m) => m.userId)
-          .filter((id) => id !== user.id && !staffIds.has(id)),
-        {
-          communityId: community.id,
-          type: "presence_min_warning",
-          title: `Below minimum · ${event.title}`,
-          body: warning,
-          href: `/app/c/${community.slug}/events/${event.id}`,
-        },
-      );
-
-      revalidatePath(`/app/c/${community.slug}`);
-      revalidatePath(`/app/c/${community.slug}/events/${event.id}`);
-      revalidatePath(`/app/c/${community.slug}`, "layout");
-      return {
-        error:
-          "That would drop below the minimum. Your leave request was sent to admins for approve or decline.",
-        pendingCancel: true,
-      };
     }
+
+    const promotedUserId =
+      status === "not_going" && event.maxPlayers != null ? promoteFromWaitlistTx(executor, eventId) : null;
+    syncWeeklySharesTx(executor, eventId);
+    return {
+      kind: "updated" as const,
+      previousStatus: existing?.status ?? null,
+      promotedUserId,
+    };
+  });
+
+  if (outcome.kind === "waitlist" || outcome.kind === "waitlisted") {
+    revalidatePath(`/app/c/${community?.slug}`);
+    revalidatePath(`/app/c/${community?.slug}/events/${event.id}`);
+    return outcome.kind === "waitlisted" ? { ok: true, waitlisted: true } : { ok: true };
   }
 
-  if (existing) {
-    db.update(rsvps).set({ status, updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
-  } else {
-    db.insert(rsvps)
-      .values({ id: createId(), eventId, userId: user.id, status, updatedAt: t })
-      .run();
-  }
-
-  // Leaving request is moot once they confirm going again.
-  if (status === "going") {
-    const pendingLeave = db
-      .select()
-      .from(presenceCancelRequests)
-      .where(
-        and(
-          eq(presenceCancelRequests.eventId, eventId),
-          eq(presenceCancelRequests.userId, user.id),
-          eq(presenceCancelRequests.status, "pending"),
-        ),
-      )
-      .get();
-    if (pendingLeave) {
-      db.update(presenceCancelRequests)
-        .set({ status: "cancelled", decidedAt: t, decidedById: user.id })
-        .where(eq(presenceCancelRequests.id, pendingLeave.id))
-        .run();
+  if (outcome.kind === "pendingCancel" && community) {
+    const warning = `${user.name} wants permission to cancel presence — that would drop below the minimum ${event.minPlayers} players.`;
+    const staffIds = new Set(listAdmins(community.id).map((a) => a.userId));
+    if (community.createdById) staffIds.add(community.createdById);
+    staffIds.delete(user.id);
+    const href = `/app/c/${community.slug}/events/${event.id}#presence-cancel`;
+    if (staffIds.size > 0) {
+      await notifyMany([...staffIds], {
+        communityId: community.id,
+        type: "presence_min_warning",
+        title: `Approve leave? · ${event.title}`,
+        body: warning,
+        href,
+      });
     }
+    await notifyMany(
+      listApprovedMembers(community.id)
+        .map((m) => m.userId)
+        .filter((id) => id !== user.id && !staffIds.has(id)),
+      {
+        communityId: community.id,
+        type: "presence_min_warning",
+        title: `Below minimum · ${event.title}`,
+        body: warning,
+        href: `/app/c/${community.slug}/events/${event.id}`,
+      },
+    );
+
+    revalidatePath(`/app/c/${community.slug}`);
+    revalidatePath(`/app/c/${community.slug}/events/${event.id}`);
+    revalidatePath(`/app/c/${community.slug}`, "layout");
+    return {
+      error:
+        "That would drop below the minimum. Your leave request was sent to admins for approve or decline.",
+      pendingCancel: true,
+    };
   }
 
-  if (status === "not_going" && event.maxPlayers != null) {
-    await promoteFromWaitlist(eventId);
-  }
-
-  if (community) {
+  if (community && outcome.kind === "updated") {
+    if (outcome.promotedUserId) {
+      await notify({
+        userId: outcome.promotedUserId,
+        communityId: community.id,
+        type: "waitlist_promoted",
+        title: `You're in · ${event.title}`,
+        body: `A spot opened. You are now marked Going.`,
+        href: `/app/c/${community.slug}/events/${event.id}`,
+      });
+    }
     await maybeReadyToBook(community, event.id);
-    await syncWeeklyShares(event.id);
 
-    if (event.status === "booked" && existing?.status !== status) {
+    if (event.status === "booked" && outcome.previousStatus !== status) {
       const label = status === "going" ? "going" : "not going";
       const staffIds = new Set(listAdmins(community.id).map((a) => a.userId));
       if (community.createdById) staffIds.add(community.createdById);
@@ -600,24 +643,40 @@ export async function decidePresenceCancel(formData: FormData) {
   const t = now();
 
   if (decision === "approved") {
-    const existing = db
-      .select()
-      .from(rsvps)
-      .where(and(eq(rsvps.eventId, event.id), eq(rsvps.userId, req.userId)))
-      .get();
-    if (existing) {
-      db.update(rsvps).set({ status: "not_going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
-    } else {
-      db.insert(rsvps)
-        .values({ id: createId(), eventId: event.id, userId: req.userId, status: "not_going", updatedAt: t })
+    const promotedUserId = db.transaction((tx) => {
+      const executor = tx;
+      const existing = executor
+        .select()
+        .from(rsvps)
+        .where(and(eq(rsvps.eventId, event.id), eq(rsvps.userId, req.userId)))
+        .get();
+      if (existing) {
+        executor.update(rsvps).set({ status: "not_going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
+      } else {
+        executor
+          .insert(rsvps)
+          .values({ id: createId(), eventId: event.id, userId: req.userId, status: "not_going", updatedAt: t })
+          .run();
+      }
+      const promoted = event.maxPlayers != null ? promoteFromWaitlistTx(executor, event.id) : null;
+      syncWeeklySharesTx(executor, event.id);
+      executor
+        .update(presenceCancelRequests)
+        .set({ status: "approved", decidedAt: t, decidedById: user.id })
+        .where(eq(presenceCancelRequests.id, req.id))
         .run();
+      return promoted;
+    });
+    if (promotedUserId) {
+      await notify({
+        userId: promotedUserId,
+        communityId: community.id,
+        type: "waitlist_promoted",
+        title: `You're in · ${event.title}`,
+        body: `A spot opened. You are now marked Going.`,
+        href: `/app/c/${community.slug}/events/${event.id}`,
+      });
     }
-    if (event.maxPlayers != null) await promoteFromWaitlist(event.id);
-    await syncWeeklyShares(event.id);
-    db.update(presenceCancelRequests)
-      .set({ status: "approved", decidedAt: t, decidedById: user.id })
-      .where(eq(presenceCancelRequests.id, req.id))
-      .run();
 
     await notify({
       userId: req.userId,
@@ -674,36 +733,44 @@ export async function cancelPresenceCancelRequest(requestId: string) {
   return { ok: true };
 }
 
-async function promoteFromWaitlist(eventId: string) {
-  const { eventWaitlist } = await import("@/lib/db/schema");
-  const event = db.select().from(weeklyEvents).where(eq(weeklyEvents.id, eventId)).get();
-  if (!event?.maxPlayers) return;
-  if (goingHeadcount(eventId) >= event.maxPlayers) return;
-  const next = db
+function promoteFromWaitlistTx(executor: DbExecutor, eventId: string) {
+  const event = executor.select().from(weeklyEvents).where(eq(weeklyEvents.id, eventId)).get();
+  if (!event?.maxPlayers) return null;
+  if (goingHeadcount(eventId, executor) >= event.maxPlayers) return null;
+  const next = executor
     .select()
     .from(eventWaitlist)
     .where(eq(eventWaitlist.eventId, eventId))
     .all()
     .sort((a, b) => a.createdAt - b.createdAt)[0];
-  if (!next) return;
+  if (!next) return null;
   const t = now();
-  db.delete(eventWaitlist).where(eq(eventWaitlist.id, next.id)).run();
-  const existing = db
+  executor.delete(eventWaitlist).where(eq(eventWaitlist.id, next.id)).run();
+  const existing = executor
     .select()
     .from(rsvps)
     .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, next.userId)))
     .get();
   if (existing) {
-    db.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
+    executor.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
   } else {
-    db.insert(rsvps)
+    executor
+      .insert(rsvps)
       .values({ id: createId(), eventId, userId: next.userId, status: "going", updatedAt: t })
       .run();
   }
+  return next.userId;
+}
+
+async function promoteFromWaitlist(eventId: string) {
+  const promotedUserId = db.transaction((tx) => promoteFromWaitlistTx(tx, eventId));
+  if (!promotedUserId) return;
+  const event = db.select().from(weeklyEvents).where(eq(weeklyEvents.id, eventId)).get();
+  if (!event) return;
   const community = db.select().from(communities).where(eq(communities.id, event.communityId)).get();
   if (community) {
     await notify({
-      userId: next.userId,
+      userId: promotedUserId,
       communityId: community.id,
       type: "waitlist_promoted",
       title: `You're in · ${event.title}`,
@@ -925,21 +992,6 @@ export async function sendWeeklyPaymentRequest(formData: FormData) {
 
   // Ensure RSVPs for manually added club members (not offline outside people).
   const t = now();
-  for (const userId of payerIds) {
-    const existing = db
-      .select()
-      .from(rsvps)
-      .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, userId)))
-      .get();
-    if (!existing) {
-      db.insert(rsvps)
-        .values({ id: createId(), eventId, userId, status: "going", updatedAt: t })
-        .run();
-    } else if (existing.status !== "going") {
-      db.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
-    }
-  }
-
   const cents = Math.round(amount * 100);
   const shares = splitCents(cents, allPayerIds.length);
   const community = db.select().from(communities).where(eq(communities.id, event.communityId)).get();
@@ -947,33 +999,59 @@ export async function sendWeeklyPaymentRequest(formData: FormData) {
   const collectorLabel = collector.name;
   const offlineSet = new Set(offlineIds);
 
-  db.update(weeklyEvents)
-    .set({
-      totalCostCents: cents,
-      status: event.status === "polling" || event.status === "cancelled" ? event.status : event.status,
-      paymentInfo,
-      collectorUserId,
-      paymentRequestedAt: t,
-    })
-    .where(eq(weeklyEvents.id, eventId))
-    .run();
+  db.transaction((tx) => {
+    const executor = tx;
+    for (const userId of payerIds) {
+      const existing = executor
+        .select()
+        .from(rsvps)
+        .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, userId)))
+        .get();
+      if (!existing) {
+        executor
+          .insert(rsvps)
+          .values({ id: createId(), eventId, userId, status: "going", updatedAt: t })
+          .run();
+      } else if (existing.status !== "going") {
+        executor.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
+      }
+    }
+
+    executor
+      .update(weeklyEvents)
+      .set({
+        totalCostCents: cents,
+        status: event.status === "polling" || event.status === "cancelled" ? event.status : event.status,
+        paymentInfo,
+        collectorUserId,
+        paymentRequestedAt: t,
+      })
+      .where(eq(weeklyEvents.id, eventId))
+      .run();
+
+    for (let i = 0; i < allPayerIds.length; i += 1) {
+      const amountCents = shares[i];
+      const payerId = allPayerIds[i];
+      executor
+        .insert(ledgerEntries)
+        .values({
+          id: createId(),
+          communityId: community.id,
+          fromUserId: payerId,
+          toUserId: collectorUserId,
+          amountCents,
+          reason: "weekly_share",
+          status: "pending",
+          weeklyEventId: event.id,
+          createdAt: t,
+        })
+        .run();
+    }
+  });
 
   for (let i = 0; i < allPayerIds.length; i += 1) {
     const amountCents = shares[i];
     const payerId = allPayerIds[i];
-    db.insert(ledgerEntries)
-      .values({
-        id: createId(),
-        communityId: community.id,
-        fromUserId: payerId,
-        toUserId: collectorUserId,
-        amountCents,
-        reason: "weekly_share",
-        status: "pending",
-        weeklyEventId: event.id,
-        createdAt: t,
-      })
-      .run();
     // Outside people are share-only — no app notifications.
     if (!offlineSet.has(payerId)) {
       await notify({
@@ -1058,7 +1136,6 @@ export async function promoteWaitlistMember(formData: FormData) {
   const event = db.select().from(weeklyEvents).where(eq(weeklyEvents.id, eventId)).get();
   if (!event) return { error: "Event not found." };
   requireAdmin(event.communityId, user.id);
-  const { eventWaitlist } = await import("@/lib/db/schema");
   const row = db
     .select()
     .from(eventWaitlist)
@@ -1069,19 +1146,24 @@ export async function promoteWaitlistMember(formData: FormData) {
     return { error: "The session is full. Free a Going spot first." };
   }
   const t = now();
-  db.delete(eventWaitlist).where(eq(eventWaitlist.id, row.id)).run();
-  const existing = db
-    .select()
-    .from(rsvps)
-    .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, waitlistUserId)))
-    .get();
-  if (existing) {
-    db.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
-  } else {
-    db.insert(rsvps)
-      .values({ id: createId(), eventId, userId: waitlistUserId, status: "going", updatedAt: t })
-      .run();
-  }
+  db.transaction((tx) => {
+    const executor = tx;
+    executor.delete(eventWaitlist).where(eq(eventWaitlist.id, row.id)).run();
+    const existing = executor
+      .select()
+      .from(rsvps)
+      .where(and(eq(rsvps.eventId, eventId), eq(rsvps.userId, waitlistUserId)))
+      .get();
+    if (existing) {
+      executor.update(rsvps).set({ status: "going", updatedAt: t }).where(eq(rsvps.id, existing.id)).run();
+    } else {
+      executor
+        .insert(rsvps)
+        .values({ id: createId(), eventId, userId: waitlistUserId, status: "going", updatedAt: t })
+        .run();
+    }
+    syncWeeklySharesTx(executor, eventId);
+  });
   const community = db.select().from(communities).where(eq(communities.id, event.communityId)).get();
   if (community) {
     await notify({
@@ -1241,8 +1323,11 @@ export async function decideEventGuest(formData: FormData) {
       href,
     });
   } else if (decision === "approved") {
-    db.update(eventGuests).set({ status: "approved" }).where(eq(eventGuests.id, guestId)).run();
-    if (guest.weeklyEventId) await syncWeeklyShares(guest.weeklyEventId);
+    db.transaction((tx) => {
+      const executor = tx;
+      executor.update(eventGuests).set({ status: "approved" }).where(eq(eventGuests.id, guestId)).run();
+      if (guest.weeklyEventId) syncWeeklySharesTx(executor, guest.weeklyEventId);
+    });
     await notify({
       userId: guest.hostUserId,
       communityId: community.id,
@@ -1286,9 +1371,12 @@ export async function removeEventGuest(guestId: string) {
       if (row) requireAdmin(row.communityId, user.id);
     }
   }
-  db.delete(eventGuests).where(eq(eventGuests.id, guestId)).run();
+  db.transaction((tx) => {
+    const executor = tx;
+    executor.delete(eventGuests).where(eq(eventGuests.id, guestId)).run();
+    if (guest.weeklyEventId) syncWeeklySharesTx(executor, guest.weeklyEventId);
+  });
   if (guest.weeklyEventId) {
-    await syncWeeklyShares(guest.weeklyEventId);
     const event = db.select().from(weeklyEvents).where(eq(weeklyEvents.id, guest.weeklyEventId)).get();
     const community = event
       ? db.select().from(communities).where(eq(communities.id, event.communityId)).get()

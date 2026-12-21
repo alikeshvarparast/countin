@@ -5,6 +5,6 @@ export default defineConfig({
   out: "./drizzle",
   dialect: "sqlite",
   dbCredentials: {
-    url: "./data/countin.db",
+    url: process.env.COUNTIN_DB_PATH || "./data/countin.db",
   },
 });

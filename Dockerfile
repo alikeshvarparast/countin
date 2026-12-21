@@ -19,4 +19,4 @@ RUN mkdir -p data && NEXT_BUILD_WORKERS=1 npm run build
 
 EXPOSE 3000
 
-CMD ["npm", "start"]
+CMD ["sh", "scripts/start.sh"]

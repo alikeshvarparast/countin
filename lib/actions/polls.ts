@@ -81,21 +81,23 @@ export async function acceptPollSuggestion(formData: FormData) {
   const communityId = communityIdForPoll(row.kind as "club" | "event", row.pollId);
   if (!communityId) return { error: "Poll not found." };
   requireAdmin(communityId, user.id);
-  if (row.kind === "club") {
-    db.insert(clubPollOptions)
-      .values({ id: createId(), pollId: row.pollId, label: row.label })
-      .run();
-  } else {
-    db.insert(pollOptions)
-      .values({
-        id: createId(),
-        pollId: row.pollId,
-        label: row.label,
-        startsAt: localInputToMs(row.label),
-      })
-      .run();
-  }
-  db.update(pollSuggestions).set({ status: "accepted" }).where(eq(pollSuggestions.id, row.id)).run();
+  db.transaction((tx) => {
+    if (row.kind === "club") {
+      tx.insert(clubPollOptions)
+        .values({ id: createId(), pollId: row.pollId, label: row.label })
+        .run();
+    } else {
+      tx.insert(pollOptions)
+        .values({
+          id: createId(),
+          pollId: row.pollId,
+          label: row.label,
+          startsAt: localInputToMs(row.label),
+        })
+        .run();
+    }
+    tx.update(pollSuggestions).set({ status: "accepted" }).where(eq(pollSuggestions.id, row.id)).run();
+  });
   revalidatePoll(row.kind as "club" | "event", row.pollId);
   return { ok: true };
 }
@@ -110,41 +112,52 @@ export async function adminSetVote(formData: FormData) {
   if (!communityId) return { error: "Poll not found." };
   requireAdmin(communityId, user.id);
 
-  if (kind === "club") {
-    const { votes: existing } = currentClubVotes(pollId);
-    const mine = existing.filter((v) => v.userId === targetUserId);
-    const previousOptionId = mine[0]?.optionId ?? null;
-    for (const v of mine) db.delete(clubPollVotes).where(eq(clubPollVotes.id, v.id)).run();
-    db.insert(clubPollVotes)
-      .values({ id: createId(), optionId, userId: targetUserId, createdAt: now() })
-      .run();
-    logVote({
-      kind: "club",
-      pollId,
-      userId: targetUserId,
-      actorId: user.id,
-      optionId,
-      previousOptionId,
-      action: "admin_edit",
-    });
-  } else {
-    const { votes: existing } = currentEventVotes(pollId);
-    const mine = existing.filter((v) => v.userId === targetUserId);
-    const previousOptionId = mine[0]?.optionId ?? null;
-    for (const v of mine) db.delete(votes).where(eq(votes.id, v.id)).run();
-    db.insert(votes)
-      .values({ id: createId(), optionId, userId: targetUserId, createdAt: now() })
-      .run();
-    logVote({
-      kind: "event",
-      pollId,
-      userId: targetUserId,
-      actorId: user.id,
-      optionId,
-      previousOptionId,
-      action: "admin_edit",
-    });
-  }
+  db.transaction((tx) => {
+    const executor = tx;
+    if (kind === "club") {
+      const { votes: existing } = currentClubVotes(pollId, executor);
+      const mine = existing.filter((v) => v.userId === targetUserId);
+      const previousOptionId = mine[0]?.optionId ?? null;
+      for (const v of mine) executor.delete(clubPollVotes).where(eq(clubPollVotes.id, v.id)).run();
+      executor
+        .insert(clubPollVotes)
+        .values({ id: createId(), optionId, userId: targetUserId, createdAt: now() })
+        .run();
+      logVote(
+        {
+          kind: "club",
+          pollId,
+          userId: targetUserId,
+          actorId: user.id,
+          optionId,
+          previousOptionId,
+          action: "admin_edit",
+        },
+        executor,
+      );
+    } else {
+      const { votes: existing } = currentEventVotes(pollId, executor);
+      const mine = existing.filter((v) => v.userId === targetUserId);
+      const previousOptionId = mine[0]?.optionId ?? null;
+      for (const v of mine) executor.delete(votes).where(eq(votes.id, v.id)).run();
+      executor
+        .insert(votes)
+        .values({ id: createId(), optionId, userId: targetUserId, createdAt: now() })
+        .run();
+      logVote(
+        {
+          kind: "event",
+          pollId,
+          userId: targetUserId,
+          actorId: user.id,
+          optionId,
+          previousOptionId,
+          action: "admin_edit",
+        },
+        executor,
+      );
+    }
+  });
   revalidatePoll(kind, pollId);
   return { ok: true };
 }
@@ -158,33 +171,42 @@ export async function adminDeleteVote(formData: FormData) {
   if (!communityId) return { error: "Poll not found." };
   requireAdmin(communityId, user.id);
 
-  if (kind === "club") {
-    const { votes: existing } = currentClubVotes(pollId);
-    const mine = existing.filter((v) => v.userId === targetUserId);
-    const previousOptionId = mine[0]?.optionId ?? null;
-    for (const v of mine) db.delete(clubPollVotes).where(eq(clubPollVotes.id, v.id)).run();
-    logVote({
-      kind: "club",
-      pollId,
-      userId: targetUserId,
-      actorId: user.id,
-      previousOptionId,
-      action: "delete",
-    });
-  } else {
-    const { votes: existing } = currentEventVotes(pollId);
-    const mine = existing.filter((v) => v.userId === targetUserId);
-    const previousOptionId = mine[0]?.optionId ?? null;
-    for (const v of mine) db.delete(votes).where(eq(votes.id, v.id)).run();
-    logVote({
-      kind: "event",
-      pollId,
-      userId: targetUserId,
-      actorId: user.id,
-      previousOptionId,
-      action: "delete",
-    });
-  }
+  db.transaction((tx) => {
+    const executor = tx;
+    if (kind === "club") {
+      const { votes: existing } = currentClubVotes(pollId, executor);
+      const mine = existing.filter((v) => v.userId === targetUserId);
+      const previousOptionId = mine[0]?.optionId ?? null;
+      for (const v of mine) executor.delete(clubPollVotes).where(eq(clubPollVotes.id, v.id)).run();
+      logVote(
+        {
+          kind: "club",
+          pollId,
+          userId: targetUserId,
+          actorId: user.id,
+          previousOptionId,
+          action: "delete",
+        },
+        executor,
+      );
+    } else {
+      const { votes: existing } = currentEventVotes(pollId, executor);
+      const mine = existing.filter((v) => v.userId === targetUserId);
+      const previousOptionId = mine[0]?.optionId ?? null;
+      for (const v of mine) executor.delete(votes).where(eq(votes.id, v.id)).run();
+      logVote(
+        {
+          kind: "event",
+          pollId,
+          userId: targetUserId,
+          actorId: user.id,
+          previousOptionId,
+          action: "delete",
+        },
+        executor,
+      );
+    }
+  });
   revalidatePoll(kind, pollId);
   return { ok: true };
 }
@@ -294,8 +316,10 @@ export async function removePollOption(formData: FormData) {
     requireAdmin(communityId, user.id);
     const siblings = db.select().from(clubPollOptions).where(eq(clubPollOptions.pollId, option.pollId)).all();
     if (siblings.length <= 2) return { error: "Keep at least two options." };
-    db.delete(clubPollVotes).where(eq(clubPollVotes.optionId, optionId)).run();
-    db.delete(clubPollOptions).where(eq(clubPollOptions.id, optionId)).run();
+    db.transaction((tx) => {
+      tx.delete(clubPollVotes).where(eq(clubPollVotes.optionId, optionId)).run();
+      tx.delete(clubPollOptions).where(eq(clubPollOptions.id, optionId)).run();
+    });
     revalidatePoll("club", option.pollId);
   } else {
     const option = db.select().from(pollOptions).where(eq(pollOptions.id, optionId)).get();
@@ -307,8 +331,10 @@ export async function removePollOption(formData: FormData) {
     requireAdmin(event.communityId, user.id);
     const siblings = db.select().from(pollOptions).where(eq(pollOptions.pollId, option.pollId)).all();
     if (siblings.length <= 2) return { error: "Keep at least two options." };
-    db.delete(votes).where(eq(votes.optionId, optionId)).run();
-    db.delete(pollOptions).where(eq(pollOptions.id, optionId)).run();
+    db.transaction((tx) => {
+      tx.delete(votes).where(eq(votes.optionId, optionId)).run();
+      tx.delete(pollOptions).where(eq(pollOptions.id, optionId)).run();
+    });
     revalidatePoll("event", option.pollId);
   }
   return { ok: true };
@@ -322,28 +348,30 @@ export async function deletePoll(formData: FormData) {
   if (!communityId) return { error: "Poll not found." };
   requireAdmin(communityId, user.id);
 
-  db.delete(voteLogs)
-    .where(and(eq(voteLogs.kind, kind), eq(voteLogs.pollId, pollId)))
-    .run();
-  db.delete(pollSuggestions)
-    .where(and(eq(pollSuggestions.kind, kind), eq(pollSuggestions.pollId, pollId)))
-    .run();
+  db.transaction((tx) => {
+    tx.delete(voteLogs)
+      .where(and(eq(voteLogs.kind, kind), eq(voteLogs.pollId, pollId)))
+      .run();
+    tx.delete(pollSuggestions)
+      .where(and(eq(pollSuggestions.kind, kind), eq(pollSuggestions.pollId, pollId)))
+      .run();
 
-  if (kind === "club") {
-    const options = db.select().from(clubPollOptions).where(eq(clubPollOptions.pollId, pollId)).all();
-    for (const option of options) {
-      db.delete(clubPollVotes).where(eq(clubPollVotes.optionId, option.id)).run();
+    if (kind === "club") {
+      const options = tx.select().from(clubPollOptions).where(eq(clubPollOptions.pollId, pollId)).all();
+      for (const option of options) {
+        tx.delete(clubPollVotes).where(eq(clubPollVotes.optionId, option.id)).run();
+      }
+      tx.delete(clubPollOptions).where(eq(clubPollOptions.pollId, pollId)).run();
+      tx.delete(clubPolls).where(eq(clubPolls.id, pollId)).run();
+    } else {
+      const options = tx.select().from(pollOptions).where(eq(pollOptions.pollId, pollId)).all();
+      for (const option of options) {
+        tx.delete(votes).where(eq(votes.optionId, option.id)).run();
+      }
+      tx.delete(pollOptions).where(eq(pollOptions.pollId, pollId)).run();
+      tx.delete(polls).where(eq(polls.id, pollId)).run();
     }
-    db.delete(clubPollOptions).where(eq(clubPollOptions.pollId, pollId)).run();
-    db.delete(clubPolls).where(eq(clubPolls.id, pollId)).run();
-  } else {
-    const options = db.select().from(pollOptions).where(eq(pollOptions.pollId, pollId)).all();
-    for (const option of options) {
-      db.delete(votes).where(eq(votes.optionId, option.id)).run();
-    }
-    db.delete(pollOptions).where(eq(pollOptions.pollId, pollId)).run();
-    db.delete(polls).where(eq(polls.id, pollId)).run();
-  }
+  });
 
   revalidatePoll(kind, pollId);
   return { ok: true };

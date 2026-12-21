@@ -217,7 +217,10 @@ export const votes = sqliteTable(
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [uniqueIndex("votes_option_user_uidx").on(t.optionId, t.userId)],
+  (t) => [
+    uniqueIndex("votes_option_user_uidx").on(t.optionId, t.userId),
+    index("votes_user_idx").on(t.userId),
+  ],
 );
 
 export const rsvps = sqliteTable(
@@ -233,7 +236,10 @@ export const rsvps = sqliteTable(
     status: text("status").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
-  (t) => [uniqueIndex("rsvps_event_user_uidx").on(t.eventId, t.userId)],
+  (t) => [
+    uniqueIndex("rsvps_event_user_uidx").on(t.eventId, t.userId),
+    index("rsvps_user_idx").on(t.userId),
+  ],
 );
 
 export const seasons = sqliteTable(
@@ -287,7 +293,10 @@ export const seasonSignups = sqliteTable(
     intent: text("intent").notNull().default("agree"),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [uniqueIndex("season_signups_season_user_uidx").on(t.seasonId, t.userId)],
+  (t) => [
+    uniqueIndex("season_signups_season_user_uidx").on(t.seasonId, t.userId),
+    index("season_signups_user_idx").on(t.userId),
+  ],
 );
 
 export const contracts = sqliteTable(
@@ -303,7 +312,10 @@ export const contracts = sqliteTable(
     prepaid: integer("prepaid", { mode: "boolean" }).notNull().default(true),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [uniqueIndex("contracts_season_user_uidx").on(t.seasonId, t.userId)],
+  (t) => [
+    uniqueIndex("contracts_season_user_uidx").on(t.seasonId, t.userId),
+    index("contracts_user_idx").on(t.userId),
+  ],
 );
 
 /** Planned / requested contract payment installments for a season. */
@@ -422,6 +434,8 @@ export const ledgerEntries = sqliteTable(
     index("ledger_community_idx").on(t.communityId, t.status),
     index("ledger_from_idx").on(t.fromUserId),
     index("ledger_to_idx").on(t.toUserId),
+    index("ledger_weekly_event_idx").on(t.weeklyEventId),
+    index("ledger_season_idx").on(t.seasonId),
   ],
 );
 
@@ -572,7 +586,10 @@ export const clubPollVotes = sqliteTable(
       .references(() => users.id),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [uniqueIndex("club_poll_votes_option_user_uidx").on(t.optionId, t.userId)],
+  (t) => [
+    uniqueIndex("club_poll_votes_option_user_uidx").on(t.optionId, t.userId),
+    index("club_poll_votes_user_idx").on(t.userId),
+  ],
 );
 
 export const voteLogs = sqliteTable(
