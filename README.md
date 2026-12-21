@@ -15,10 +15,10 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). SQLite is created at `data/countin.db` on first request. An existing `data/pitchside.db` is renamed to `countin.db` automatically.
 
-Optional demo data (Alex admin + Sam player, password `password123`):
+Optional demo data (Alex admin + Sam player). Set `SEED_DEMO=1` and `DEMO_PASSWORD` (and `OWNER_PASSWORD` for the operator account) in the environment first. Demo seed does not run when `NODE_ENV=production`.
 
 ```bash
-npx tsx scripts/seed.ts
+SEED_DEMO=1 npx tsx scripts/seed.ts
 ```
 
 ### Telegram (optional)
@@ -28,7 +28,7 @@ npx tsx scripts/seed.ts
 3. Point the webhook at `/api/telegram/webhook` (or use a tunnel in development).
 4. After register, members open the bot start link so DMs can be delivered.
 
-Delivery retries: `GET /api/cron/deliver` with `Authorization: Bearer $CRON_SECRET`.
+Delivery retries: `GET /api/cron/deliver` with `Authorization: Bearer $CRON_SECRET`. The route returns 503 if `CRON_SECRET` is unset.
 
 ## Operator console
 
@@ -38,10 +38,13 @@ Locally it is [http://ops.localhost:3000](http://ops.localhost:3000). In product
 
 The CountIn URL will not show or open the operator console.
 
-Operator login (seeded):
+Create or rotate the operator login with `OWNER_PASSWORD` (at least 12 characters) set in the environment:
 
-- Username: `owner`
-- Password: `Owner123!@#`
+```bash
+npx tsx scripts/ensure-owner.ts
+```
+
+Username is `owner`. The password is never stored in this repository.
 
 Grant access to another account with either:
 

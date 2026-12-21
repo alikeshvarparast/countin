@@ -3,9 +3,12 @@ import { eq } from "drizzle-orm";
 import { db } from "../lib/db";
 import { users } from "../lib/db/schema";
 import { createId, now } from "../lib/id";
+import { requireEnvPassword } from "../lib/env-password";
+import { loadScriptEnv } from "../lib/load-script-env";
 
 async function main() {
-  const passwordHash = await hash("Owner123!@#", 10);
+  loadScriptEnv();
+  const passwordHash = await hash(requireEnvPassword("OWNER_PASSWORD", 12), 10);
   const existing = db.select().from(users).where(eq(users.email, "owner")).get();
   if (existing) {
     db.update(users)

@@ -32,7 +32,7 @@ Money in CountIn is a **tracker only**. The app never takes a payment. Cash, e-t
 
 **Log in** with email and password.
 
-**Forgot password** needs the email **and** the Telegram username on the account. You get a reset link in the in-app inbox. The link lasts one hour.
+**Forgot password** asks for the account email. If that account has a linked Telegram chat, a reset link is sent there. The page always shows the same confirmation. The link lasts one hour.
 
 **Profile** (`/app/profile`)
 
@@ -235,11 +235,11 @@ From Profile → **Help**: open a **Support** or **Feedback** ticket. You can re
 
 ## Local demo (optional)
 
-After `npm run dev` and `npx tsx scripts/seed.ts`:
+After `npm run dev` and `SEED_DEMO=1 npx tsx scripts/seed.ts` (requires `DEMO_PASSWORD` and `OWNER_PASSWORD` in the environment):
 
 | Person | Email | Password |
 |--------|-------|----------|
-| Alex (club owner) | `alex@club.com` | `password123` |
-| Sam (member) | `sam@club.com` | `password123` |
+| Alex (club owner) | `alex@club.com` | value of `DEMO_PASSWORD` |
+| Sam (member) | `sam@club.com` | value of `DEMO_PASSWORD` |
 
 Demo club: **Tuesday Night FC** → `/app/c/tuesday-night-fc`

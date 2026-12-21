@@ -69,6 +69,7 @@ export function EventCostPanel({
   const [outsideDraft, setOutsideDraft] = useState("");
   const [editingPayers, setEditingPayers] = useState(false);
   const [query, setQuery] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const requested = Boolean(paymentRequestedAt);
   const completed = status === "completed" || (requested && allSettled);
@@ -440,62 +441,106 @@ export function EventCostPanel({
 
       {error && <p className="text-sm text-clay">{error}</p>}
 
+      {canSend && (
+        <div className="rounded-xl border border-line bg-muted/30 px-3 py-2 text-sm text-ink">
+          <p className="font-medium">
+            Review before dispatch: {shareCount} recipient{shareCount === 1 ? "" : "s"}
+            {amount ? ` · total ${formatMoney(Math.round(Number(amount) * 100) || 0, currency)}` : ""}
+          </p>
+          <p className="mt-0.5 text-xs text-ink/60">
+            Receiver: {collectorMember?.name ?? "Not set"}
+            {outside.length > 0 ? ` · outside app: ${outside.map((p) => p.name).join(", ")}` : ""}
+            {sharePreview != null
+              ? ` · about ${formatMoney(Math.round(sharePreview * 100), currency)} each`
+              : ""}
+          </p>
+        </div>
+      )}
+
       {isAdmin && (
         <div className="flex flex-wrap gap-2">
           {!requested && (
             <Button
               type="button"
               variant="ghost"
+              disabled={isSubmitting}
               onClick={() => {
+                if (isSubmitting) return;
                 setError(null);
-                stopEditingPayers();
+                setIsSubmitting(true);
                 const fd = new FormData();
                 fd.set("eventId", eventId);
                 fd.set("amount", amount);
                 fd.set("collectorUserId", collector);
                 fd.set("paymentMode", mode);
-                void saveEventCostSettings(fd).then((result) => {
-                  if (result?.error) setError(result.error);
-                  else router.refresh();
-                });
+                void saveEventCostSettings(fd)
+                  .then((result) => {
+                    if (result?.error) setError(result.error);
+                    else {
+                      stopEditingPayers();
+                      router.refresh();
+                    }
+                  })
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not save cost.");
+                  })
+                  .finally(() => setIsSubmitting(false));
               }}
             >
-              Save cost
+              {isSubmitting ? "Saving…" : "Save cost"}
             </Button>
           )}
           {canSend && (
             <Button
               type="button"
+              disabled={isSubmitting}
               onClick={() => {
+                if (isSubmitting) return;
                 setError(null);
-                stopEditingPayers();
+                setIsSubmitting(true);
                 const fd = new FormData();
                 fd.set("eventId", eventId);
                 fd.set("amount", amount);
                 fd.set("collectorUserId", collector);
                 for (const id of selected) fd.append("attendeeId", id);
                 for (const p of outside) fd.append("offlineName", p.name);
-                void sendWeeklyPaymentRequest(fd).then((result) => {
-                  if (result?.error) setError(result.error);
-                  else router.refresh();
-                });
+                void sendWeeklyPaymentRequest(fd)
+                  .then((result) => {
+                    if (result?.error) setError(result.error);
+                    else {
+                      stopEditingPayers();
+                      router.refresh();
+                    }
+                  })
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not send payment request.");
+                  })
+                  .finally(() => setIsSubmitting(false));
               }}
             >
-              Send payment request
+              {isSubmitting ? "Sending…" : "Send payment request"}
             </Button>
           )}
           {requested && status !== "completed" && allSettled && (
             <Button
               type="button"
+              disabled={isSubmitting}
               onClick={() => {
+                if (isSubmitting) return;
                 setError(null);
-                void closeWeeklyEvent(eventId).then((result) => {
-                  if (result?.error) setError(result.error);
-                  else router.refresh();
-                });
+                setIsSubmitting(true);
+                void closeWeeklyEvent(eventId)
+                  .then((result) => {
+                    if (result?.error) setError(result.error);
+                    else router.refresh();
+                  })
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Could not close event.");
+                  })
+                  .finally(() => setIsSubmitting(false));
               }}
             >
-              Close event
+              {isSubmitting ? "Closing…" : "Close event"}
             </Button>
           )}
         </div>

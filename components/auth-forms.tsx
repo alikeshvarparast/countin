@@ -77,19 +77,24 @@ export function LoginForm({
 
 export function ForgotPasswordForm() {
   const [state, action] = useActionState(
-    async (_prev: { error?: string } | undefined, formData: FormData) => requestPasswordReset(formData),
+    async (_prev: { error?: string; ok?: boolean; message?: string } | undefined, formData: FormData) =>
+      requestPasswordReset(formData),
     undefined,
   );
+  if (state?.ok && state.message) {
+    return (
+      <p className="rounded-xl bg-primary/10 px-3 py-2 text-sm font-medium text-ink" role="status">
+        {state.message}
+      </p>
+    );
+  }
   return (
     <form action={action} className="space-y-4">
       <Field label="Email">
         <Input name="email" type="email" required />
       </Field>
-      <Field label="Telegram username or ID">
-        <Input name="telegram" required placeholder="@yourhandle or numeric id" />
-      </Field>
       <AuthError message={state?.error} />
-      <SubmitButton>Continue</SubmitButton>
+      <SubmitButton>Send reset link</SubmitButton>
     </form>
   );
 }

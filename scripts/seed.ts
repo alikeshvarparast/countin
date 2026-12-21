@@ -16,6 +16,8 @@ import { createCommunityUid, createId, createInviteToken, now } from "../lib/id"
 import { APP_NAME } from "../lib/brand";
 import { notify } from "../lib/notify";
 import { eachSeasonDate, zonedDateTimeToUtcMs } from "../lib/timezone";
+import { requireEnvPassword } from "../lib/env-password";
+import { loadScriptEnv } from "../lib/load-script-env";
 
 async function upsertUser(name: string, email: string, telegram: string, passwordHash: string) {
   const existing = db.select().from(users).where(eq(users.email, email)).get();
@@ -34,9 +36,13 @@ async function upsertUser(name: string, email: string, telegram: string, passwor
 }
 
 async function main() {
-  const passwordHash = await hash("password123", 10);
+  loadScriptEnv();
+  if (process.env.NODE_ENV === "production" || process.env.SEED_DEMO !== "1") {
+    throw new Error("Demo seed is disabled. Set SEED_DEMO=1 outside production.");
+  }
+  const passwordHash = await hash(requireEnvPassword("DEMO_PASSWORD", 8), 10);
   const t = now();
-  const ownerHash = await hash("Owner123!@#", 10);
+  const ownerHash = await hash(requireEnvPassword("OWNER_PASSWORD", 12), 10);
   const ownerExisting = db.select().from(users).where(eq(users.email, "owner")).get();
   if (ownerExisting) {
     db.update(users)

@@ -14,8 +14,14 @@ import { headers } from "next/headers";
 import { isOpsHostName, requestHostFromHeaders } from "@/lib/hosts";
 import { safeNextPath } from "@/lib/utils";
 import { notify } from "@/lib/notify";
+import { consumeRateLimit } from "@/lib/rate-limit";
 
 const RESET_WINDOW_MS = 60 * 60 * 1000;
+const RESET_RATE_WINDOW_MS = 15 * 60 * 1000;
+const RESET_EMAIL_LIMIT = 5;
+const RESET_IP_LIMIT = 20;
+const GENERIC_RESET_MESSAGE =
+  "If an account exists for that email and Telegram is linked, we sent a reset link to Telegram.";
 
 function normalizeTelegram(value: string) {
   return value.trim().replace(/^@/, "");
@@ -27,6 +33,16 @@ function nextAfterAuth(raw: unknown) {
 
 function hashResetToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
+}
+
+async function clientIp() {
+  const h = await headers();
+  const forwarded = h.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return h.get("x-real-ip")?.trim() || "unknown";
 }
 
 async function signInAndStay(email: string, password: string, rawNext: unknown) {
@@ -91,35 +107,36 @@ export async function loginAccount(formData: FormData) {
 
 export async function requestPasswordReset(formData: FormData) {
   const email = String(formData.get("email") ?? "").toLowerCase().trim();
-  const telegramUsername = normalizeTelegram(String(formData.get("telegram") ?? ""));
   if (!email.includes("@")) return { error: "Enter a valid email." };
-  if (telegramUsername.length < 3) {
-    return { error: "Enter the Telegram username you registered with." };
+
+  const ip = await clientIp();
+  const emailAllowed = consumeRateLimit(`reset:email:${email}`, RESET_EMAIL_LIMIT, RESET_RATE_WINDOW_MS);
+  const ipAllowed = consumeRateLimit(`reset:ip:${ip}`, RESET_IP_LIMIT, RESET_RATE_WINDOW_MS);
+  if (!emailAllowed || !ipAllowed) {
+    return { error: "Too many reset requests. Try again later." };
   }
 
   const user = db.select().from(users).where(eq(users.email, email)).get();
-  if (!user || normalizeTelegram(user.telegramUsername) !== telegramUsername) {
-    return { error: "We could not find an account with that email and Telegram username." };
+  if (user?.telegramChatId) {
+    const token = randomBytes(32).toString("hex");
+    db.update(users)
+      .set({
+        passwordResetToken: hashResetToken(token),
+        passwordResetExpires: now() + RESET_WINDOW_MS,
+      })
+      .where(eq(users.id, user.id))
+      .run();
+
+    await notify({
+      userId: user.id,
+      type: "password_reset",
+      title: "Password reset",
+      body: `Someone started a ${APP_NAME} password reset for this account. If that was not you, you can ignore it.`,
+      href: `/reset-password/${token}`,
+    });
   }
 
-  const token = randomBytes(32).toString("hex");
-  db.update(users)
-    .set({
-      passwordResetToken: hashResetToken(token),
-      passwordResetExpires: now() + RESET_WINDOW_MS,
-    })
-    .where(eq(users.id, user.id))
-    .run();
-
-  await notify({
-    userId: user.id,
-    type: "password_reset",
-    title: "Password reset",
-    body: `Someone started a ${APP_NAME} password reset for this account. If that was not you, you can ignore it.`,
-    href: `/reset-password/${token}`,
-  });
-
-  redirect(`/reset-password/${token}`);
+  return { ok: true as const, message: GENERIC_RESET_MESSAGE };
 }
 
 export async function resetPassword(formData: FormData) {

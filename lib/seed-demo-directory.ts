@@ -25,6 +25,7 @@ import {
 } from "@/lib/db/schema";
 import { createCommunityUid, createId, createInviteToken, now } from "@/lib/id";
 import { saveImageBuffer } from "@/lib/uploads";
+import { requireEnvPassword } from "@/lib/env-password";
 
 export const DEMO_DIRECTORY_MARKER = ".demo-directory-v21";
 
@@ -529,13 +530,17 @@ function seedShowcase(
 }
 
 export async function seedDemoDirectory(opts?: { force?: boolean }) {
+  if (process.env.NODE_ENV === "production" || process.env.SEED_DEMO !== "1") {
+    return { skipped: true as const, reason: "demo seed disabled" };
+  }
+
   const markerPath = path.join(process.cwd(), "data", DEMO_DIRECTORY_MARKER);
   if (!opts?.force && fs.existsSync(markerPath)) {
     return { skipped: true as const, reason: "already seeded" };
   }
 
   const t = now();
-  const passwordHash = await hash("password123", 10);
+  const passwordHash = await hash(requireEnvPassword("DEMO_PASSWORD", 8), 10);
 
   let alex = db.select().from(users).where(eq(users.email, "alex@club.com")).get();
   if (!alex) {

@@ -10,7 +10,7 @@ export default function ForgotPasswordPage() {
       <main className="mx-auto max-w-md px-4 py-10 sm:py-16">
         <h1 className="font-display text-3xl text-cream sm:text-4xl">Forgot password</h1>
         <p className="mt-2 text-cream/60">
-          Enter the email and Telegram username you used to register. Then you can choose a new password.
+          Enter the email on your account. If Telegram is linked, we will send a reset link there.
         </p>
         <Card className="mt-8">
           <ForgotPasswordForm />

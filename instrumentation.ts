@@ -3,11 +3,13 @@ export async function register() {
   const { ensureTelegramWebhook } = await import("./lib/telegram");
   await ensureTelegramWebhook().catch(() => undefined);
 
-  // One-shot demo directory seed (skips if data/.demo-directory-v21 exists).
-  void import("./lib/seed-demo-directory")
-    .then(({ seedDemoDirectory }) => seedDemoDirectory())
-    .then((result) => {
-      if (!result.skipped) console.log("[seed] demo directory ready");
-    })
-    .catch((err) => console.error("[seed] demo directory failed", err));
+  // Demo directory is local-only. Production never seeds documented demo logins.
+  if (process.env.SEED_DEMO === "1" && process.env.NODE_ENV !== "production") {
+    void import("./lib/seed-demo-directory")
+      .then(({ seedDemoDirectory }) => seedDemoDirectory())
+      .then((result) => {
+        if (!result.skipped) console.log("[seed] demo directory ready");
+      })
+      .catch((err) => console.error("[seed] demo directory failed", err));
+  }
 }
